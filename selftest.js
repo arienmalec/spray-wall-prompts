@@ -1,11 +1,12 @@
-// Runs the page's self-test (runSelfTest in index.html) under node, with the browser globals stubbed.
+// Runs the self-test (runSelfTest in tests.js) against the app in index.html under node, with the browser
+// globals stubbed: the app's script runs first (minus its start() call), then tests.js.
 // Usage:
 //   node selftest.js                 one run with the default seed (42)
 //   node selftest.js --seed 7        one run with seed 7, to reproduce a failure
 //   node selftest.js --seeds 20      runs seeds 1..20 and lists the ones that fail
 //   --n 2000                         rolls per spice preset (default 10000)
 // Exits 1 if any check fails. The deploy workflow runs it before publishing.
-// It relies on the script ending with `start();` followed by the closing `}` of the wrapping block.
+// It relies on index.html's script ending with `start();` followed by the closing `}` of the wrapping block.
 const fs = require('fs'), path = require('path');
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 const m = html.match(/<script>\n([\s\S]*)<\/script>/);
@@ -16,7 +17,10 @@ globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => {
 globalThis.window = globalThis;
 globalThis.location = { hash: '' };
 globalThis.document = { getElementById: () => null, addEventListener() {} };
-new Function(src)();   // defines window.runSelfTest
+new Function(src)();   // defines window.SprayApp
+const testsFile = path.join(__dirname, 'tests.js');
+if (!fs.existsSync(testsFile)) { console.error('selftest: tests.js is missing'); process.exit(1); }
+new Function(fs.readFileSync(testsFile, 'utf8'))();   // defines window.runSelfTest
 
 const args = process.argv.slice(2), opt = {};
 for (let i = 0; i < args.length; i += 2) {

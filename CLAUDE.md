@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A single-page app that rolls random set prompts for a spray wall or training board, for example "Set a climb on pinches that tests compression, with a big vertical deadpoint to a pinch." The whole app is `index.html`: inline CSS and one inline `<script>`. There is no build step, no dependencies and no package manager. The only external resource is Google Fonts.
+A single-page app that rolls random set prompts for a spray wall or training board, for example "Set a climb on pinches that tests compression, with a big vertical deadpoint to a pinch." The whole app is `index.html`: inline CSS and one inline `<script>`. Its self-tests are in `tests.js`, which the page loads only for `#selftest`, so people using the app never download them. There is no build step, no dependencies and no package manager. The only external resource is Google Fonts.
 
 ## Commands
 
 - **Run locally:** open `index.html` in a browser. Any static server also works (`python3 -m http.server`).
-- **Self-test in a browser:** add `#selftest` to the URL. It runs `runSelfTest()`, which does 10,000 seeded rolls per spice preset plus the validation cases, and prints the results on the page. A hash is used rather than `?test` because the claude.ai artifact viewer strips query strings. From the console, `runSelfTest(rolls, seed)` returns `{text, failures}`.
-- **Self-test headless:** `node selftest.js`. It stubs the browser globals and exits 1 if any check fails. `--seed S` runs with seed S, `--seeds N` runs seeds 1 to N and lists the ones that fail, and `--n R` sets the rolls per preset. It depends on the script ending with `start();` followed by the closing `}` of the wrapping block. Keep that shape, or update `selftest.js`.
-- **Deploy:** `./deploy.sh "message"` runs the self-test (seed 42, then seeds 1–20), then commits all changes, pushes to `main`, waits for the Actions run and prints the live URL (https://arienmalec.github.io/spray-wall-prompts/). Any push to `main` deploys through `.github/workflows/pages.yml`, which runs the same self-tests first and does not publish if they fail. It publishes only `index.html`. If you add another file the page needs, also copy it in the workflow's "Stage site" step. If the Pages deploy step fails for a temporary reason, start a new run (Actions → Run workflow, or `gh workflow run pages.yml`). "Re-run failed jobs" fails again, because it finds two uploaded copies of the site.
+- **Self-test in a browser:** add `#selftest` to the URL. The page then loads `tests.js` and runs `runSelfTest()`, which does 10,000 seeded rolls per spice preset plus the validation cases, and prints the results on the page. A hash is used rather than `?test` because the claude.ai artifact viewer strips query strings. From the console, `runSelfTest(rolls, seed)` returns `{text, failures}`.
+- **Self-test headless:** `node selftest.js`. It stubs the browser globals, runs the app's script and then `tests.js`, and exits 1 if any check fails. `--seed S` runs with seed S, `--seeds N` runs seeds 1 to N and lists the ones that fail, and `--n R` sets the rolls per preset. It depends on the script ending with `start();` followed by the closing `}` of the wrapping block. Keep that shape, or update `selftest.js`.
+- **Deploy:** `./deploy.sh "message"` runs the self-test (seed 42, then seeds 1–20), then commits all changes, pushes to `main`, waits for the Actions run and prints the live URL (https://arienmalec.github.io/spray-wall-prompts/). Any push to `main` deploys through `.github/workflows/pages.yml`, which runs the same self-tests first and does not publish if they fail. It publishes `index.html` and `tests.js`. If you add another file the page needs, also copy it in the workflow's "Stage site" step. If the Pages deploy step fails for a temporary reason, start a new run (Actions → Run workflow, or `gh workflow run pages.yml`). "Re-run failed jobs" fails again, because it finds two uploaded copies of the site.
 
 ## Architecture
 
@@ -26,7 +26,7 @@ The script is wrapped in one `{ ... }` block and split into 11 numbered sections
 7. **State**: the single `state` object and `setState`. This is the only mutable state.
 8. **Render**: writes the DOM through `textContent`/`createElement` only, never `innerHTML` with data.
 9. **Events**: handlers validate input, then call `setState`.
-10. **Dev checks**: `runSelfTest`, which runs the named tests in `SELF_TESTS` with shared fixtures (`badConfigs`, `tunedFixture`, `v1Fixture`, `withFakeStorage`, ...).
+10. **Dev checks**, in `tests.js`: `runSelfTest`, which runs the named tests in `SELF_TESTS` with shared fixtures (`badConfigs`, `tunedFixture`, `v1Fixture`, `withFakeStorage`, ...). In `index.html` this section only exposes, as the frozen global `window.SprayApp`, what the tests use from earlier sections. App code must never read `SprayApp`. When a test needs another name, add it there and to the destructuring at the top of `tests.js`.
 11. **Init**: loads state and renders. On first load it rolls a prompt immediately.
 
 **No magic numbers.** A number that means something gets a name and a comment. Values used by more than one section go in CONFIG: size caps in `LIMITS`, the range and step of anything the user can edit in `RANGES`, and fallback values as `DEFAULT_*`. A value only one section uses is a named constant at the top of that section's IIFE (for example `MAX_AFFINITY_MULTIPLIER` in Gen, `RESET_CONFIRM_MS` in Events). Published algorithm constants, such as mulberry32's shifts, stay inline with a comment saying what they are.
@@ -75,4 +75,4 @@ The app is used at the gym with chalky hands. The main screen has to stay a sing
 
 ## Other deployment
 
-A separate copy is published as a private claude.ai artifact (slug `91b0de7e-48d7-4d0d-81c7-77afb37b992b`). It doesn't update from git. Republish it with the claude-artifacts `publish_files` tool if it should stay in sync.
+A separate copy is published as a private claude.ai artifact (slug `91b0de7e-48d7-4d0d-81c7-77afb37b992b`). It doesn't update from git. Republish it with the claude-artifacts `publish_files` tool if it should stay in sync, sending both `index.html` and `tests.js`.

@@ -27,7 +27,7 @@ jobs:
       - name: Self-test
         run: node selftest.js && node selftest.js --seeds 20
       - name: Stage site
-        run: mkdir _site && cp index.html _site/
+        run: mkdir _site && cp index.html tests.js _site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
