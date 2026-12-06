@@ -375,6 +375,14 @@ const Gen = (() => {
     return out;
   }
 
+  // Final pass of generate and rerollOne: give each move with `hold: true` a target hold ("pogo to a crimp").
+  // Mutates picks in place, setting p.target (phrasing from holdOne) and p.targetItem (the hold's id).
+  // - A pick that already has a target keeps it: locked picks in generate, and untouched picks in rerollOne
+  //   (which first clears the targets that pointed at a hold it replaced).
+  // - Otherwise the target is one of this prompt's rolled holds, chosen uniformly (two moves may share it).
+  //   If no hold was rolled, it is a weighted pick from all usable holds of the first enabled holds category.
+  // - Foot-only holds (`foot: true`) are never targets. With no usable hold, the move gets no target.
+  // - Moves without `hold` (or no longer in the config) have any stale target removed.
   function resolveTargets(config, picks, rng) {
     const holdCat = config.categories.find(c => c.role === 'holds' && c.enabled);
     const holdItems = holdCat ? holdCat.items.filter(x => usable(x) && !x.foot) : [];
@@ -384,7 +392,7 @@ const Gen = (() => {
       for (const p of picks[c.id] || []) {
         const it = c.items.find(x => x.id === p.item);
         if (!it || !it.hold) { delete p.target; delete p.targetItem; continue; }
-        if (p.target) continue; // locked picks keep their target
+        if (p.target) continue; // already resolved (e.g. a locked pick)
         const h = rolled.length ? rolled[Rand.randInt(0, rolled.length - 1, rng)] : Rand.weightedPick(holdItems.map(x => ({ ...x, w: x.weight })), rng);
         if (h) { p.target = holdOne(h); p.targetItem = h.id; }
       }
@@ -456,7 +464,8 @@ const Gen = (() => {
   }
 
   // Replace one pick in a category with a fresh weighted pick. Returns null if nothing else fits.
-  function rerollOne(config, prompt, catId, idx, rng = Math.random) {
+  // Replacing a hold re-targets the moves that targeted it, except locked ones, which keep their whole record.
+  function rerollOne(config, prompt, catId, idx, locks = [], rng = Math.random) {
     const c = config.categories.find(x => x.id === catId); if (!c) return null;
     const chosen = new Set(Object.values(prompt.picks).flat().map(p => p.item));
     const cur = prompt.picks[catId]?.[idx]; if (!cur) return null;
@@ -466,6 +475,12 @@ const Gen = (() => {
     if (!it) return null;
     const next = JSON.parse(JSON.stringify(prompt));
     next.picks[catId][idx] = makePick(c, it);
+    if (c.role === 'holds') {
+      const locked = (cat, item) => locks.some(l => l.cat === cat && l.item === item);
+      for (const ps of Object.values(next.picks)) for (const m of ps) {
+        if (m.targetItem === cur.item && !locked(m.cat, m.item)) { delete m.target; delete m.targetItem; }
+      }
+    }
     resolveTargets(config, next.picks, rng);
     return next;
   }
@@ -1029,7 +1044,7 @@ const Events = (() => {
         return setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.item === p.item)) : [...state.locks, { cat, item: p.item }] });
       }
       case 'reroll': {
-        const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx);
+        const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx, state.locks);
         if (!next) { b.textContent = 'No other option'; return; }
         return setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.item === old?.item)) });
       }
@@ -1285,6 +1300,20 @@ function runSelfTest(n = 10000) {
     const e = hist.history[0];
     ok(e && e.picks[CAT.holds][0].item === CRIMP && e.picks[CAT.moves][0].item === undefined && !e.picks.ghost, 'migrate v1: history not mapped to ids');
     ok(e && Fmt.toText(cfg, e).includes('a ghost move'), 'migrate v1: unmatched history pick lost its text');
+  }
+
+  // Re-rolling a hold re-targets the unlocked moves that pointed at it; a locked move keeps its target.
+  {
+    const mv = (item, name) => ({ cat: CAT.moves, item, name, text: 'x', target: 'a crimp', targetItem: CRIMP });
+    const p = { at: 1, combo: false, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }], [CAT.moves]: [mv(303, 'Dyno'), mv(305, 'Pogo')] } };
+    for (let i = 0; i < 50; i++) {
+      const r = Gen.rerollOne(base, p, CAT.holds, 0, [{ cat: CAT.moves, item: 305 }], rng);
+      const hold = r.picks[CAT.holds][0].item, [dyno, pogo] = r.picks[CAT.moves];
+      const foot = Gen.findItem(base, hold).it.foot;   // foot-only holds are never targets, so the move falls back
+      ok(hold !== CRIMP && dyno.targetItem !== CRIMP && (foot || dyno.targetItem === hold), `reroll hold: unlocked move targets ${dyno.targetItem}, not the new hold ${hold}`);
+      ok(pogo.targetItem === CRIMP && pogo.target === 'a crimp', 'reroll hold: locked move lost its target');
+      ok(p.picks[CAT.moves][0].targetItem === CRIMP, 'reroll hold: input prompt was mutated');
+    }
   }
 
   // Display uses current text where the ids still exist, stored text otherwise.
