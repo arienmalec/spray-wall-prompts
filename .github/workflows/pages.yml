@@ -24,6 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - name: Self-test
+        run: node selftest.js
       - name: Stage site
         run: mkdir _site && cp index.html _site/
       - uses: actions/upload-pages-artifact@v3

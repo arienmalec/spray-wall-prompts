@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 msg="${1:-Update app}"
+node selftest.js > /dev/null || { node selftest.js | sed -n '/FAILED/,$p'; echo "Self-test failed; not deploying."; exit 1; }
 if [[ -n "$(git status --porcelain)" ]]; then
   git add -A
   git commit -m "$msg"

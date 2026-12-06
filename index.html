@@ -162,12 +162,15 @@ output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weigh
 // Data only. Edit vocabulary, weights and odds here.
 // Ids are integers and never change or get reused: rules, locks, history and saved settings refer to them.
 // Default item ids are grouped by category (1xx holds, 2xx qualities, ...); custom items get ids from CUSTOM_ID_START.
-// Text (name, say, one, many) and behaviour flags of default items always come from here, so rewording an
-// item here reaches people with saved settings; they keep only their own weight and on/off choices.
+// Saved settings hold only what the user changed (see Store), so any edit here reaches people with saved
+// settings, except for values they changed themselves. To delete an item or category, move its id to RETIRED_IDS.
 // Item fields: id, name (shown on chips), weight 0–10, enabled, rare, say (sentence text),
 // one/many (hold phrasing), hold (move takes a target hold), foot (foot-only hold), kind (static|dynamic|footwork).
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const CUSTOM_ID_START = 10000;
+// Ids removed from DEFAULT_CONFIG. Move an id here when you delete its item or category, and never use it again:
+// saved settings and history may still name it. The self-test (run before every deploy) enforces this.
+const RETIRED_IDS = Object.freeze({ categories: [], items: [] });
 // Category ids. The keys are also the string ids that schema v0/v1 used, which migration relies on.
 const CAT = Object.freeze({ holds: 1, qualities: 2, moves: 3, scale: 4, line: 5, twist: 6 });
 const DEFAULT_CONFIG = {
@@ -485,6 +488,7 @@ const Valid = (() => {
   const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
   const clampNumber = (v, lo, hi, step) => { if (typeof v !== 'number' || !Number.isFinite(v)) return null; let n = Math.min(hi, Math.max(lo, v)); if (step) n = Math.round(n / step) * step; return +n.toFixed(4); };
   const cleanString = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max) : '';
+  const SPICES = [...Object.keys(SPICE_PRESETS), 'custom'];
   const MAX_ID = 999999999;
   const intId = v => Number.isInteger(v) && v > 0 && v <= MAX_ID ? v : 0;     // ids in values
   const keyId = k => /^[1-9]\d{0,8}$/.test(k) ? Number(k) : 0;                 // ids as object keys
@@ -562,7 +566,7 @@ const Valid = (() => {
       coherenceBoost: num(rc.coherenceBoost, 1, 5, 0.5, dc.coherenceBoost, errs, 'Coherence boost'),
       optionalCategoryChance
     };
-    const spice = ['mild', 'medium', 'spicy', 'custom'].includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
+    const spice = SPICES.includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
     const pair = (a, b) => ids.has(intId(a)) && ids.has(intId(b)) && a !== b;
     let ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
     const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1])).map(e => [e[0], e[1]]);
@@ -585,6 +589,66 @@ const Valid = (() => {
         warnings.push(`${c.label} needs at least one pick but has no enabled item with weight above 0, so it will be skipped.`);
     }
     return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings };
+  }
+
+  // Saved settings (schema v3) hold only what the user changed from the defaults; see Store.toOverrides.
+  // Shape only: ids that no longer exist are left for Store.fromOverrides to ignore.
+  const emptyOverrides = () => ({ spice: DEFAULT_CONFIG.spice, complexity: {}, categories: {}, items: {}, custom: [], excludes: [], affinities: {}, combos: [] });
+  const ODDS = [['maxAttributes', 1, 8, 1], ['extraPickChance', 0, 1, 0.01], ['comboChance', 0, 1, 0.01], ['rareChance', 0, 1, 0.01], ['coherenceBoost', 1, 5, 0.5]];
+  function validateOverrides(raw) {
+    const errs = [], o = emptyOverrides();
+    if (!isPlainObject(raw)) return { overrides: o, errors: ['Saved settings were unreadable, defaults used'] };
+    const obj = (v, where) => { if (v === undefined) return {}; if (isPlainObject(v)) return v; errs.push(`${where}: unreadable, dropped`); return {}; };
+    const arr = (v, where) => { if (v === undefined) return []; if (Array.isArray(v)) return v; errs.push(`${where}: unreadable, dropped`); return []; };
+    const optNum = (v, lo, hi, step, where) => {
+      if (v === undefined) return undefined;
+      const n = clampNumber(v, lo, hi, step);
+      if (n === null) { errs.push(`${where}: not a number, dropped`); return undefined; }
+      if (n !== v) errs.push(`${where}: ${String(v).slice(0, 12)} adjusted to ${n}`);
+      return n;
+    };
+    const optInt = (v, where) => { if (v === undefined || (Number.isInteger(v) && v >= 0 && v <= LIMITS.items)) return v; errs.push(`${where}: not a whole number from 0 to ${LIMITS.items}, dropped`); return undefined; };
+    const optBool = (v, where) => { if (v === undefined || typeof v === 'boolean') return v; errs.push(`${where}: not true/false, dropped`); return undefined; };
+    const set = (fields) => { const e = {}; for (const [k, v] of fields) if (v !== undefined) e[k] = v; return e; };
+    // Entries keyed by id; bad keys and non-object values are dropped.
+    const byId = (v, where, max, into, fn) => {
+      for (const [k, x] of Object.entries(obj(v, where)).slice(0, max)) {
+        const id = keyId(k);
+        if (!id || !isPlainObject(x)) { errs.push(`${where}: dropped an unreadable entry`); continue; }
+        const e = fn(id, x); if (Object.keys(e).length) into[id] = e;
+      }
+    };
+
+    if (raw.spice !== undefined) { if (SPICES.includes(raw.spice)) o.spice = raw.spice; else { o.spice = 'custom'; errs.push('Unknown spice, used custom'); } }
+    const cx = obj(raw.complexity, 'Odds');
+    for (const [k, lo, hi, step] of ODDS) { const n = optNum(cx[k], lo, hi, step, `Odds ${k}`); if (n !== undefined) o.complexity[k] = n; }
+    const oc = {};
+    for (const [k, v] of Object.entries(obj(cx.optionalCategoryChance, 'Category odds')).slice(0, LIMITS.cats)) {
+      const id = keyId(k); if (!id) { errs.push('Category odds: dropped an unreadable entry'); continue; }
+      const n = optNum(v, 0, 1, 0.01, `Category ${id} chance`); if (n !== undefined) oc[id] = n;
+    }
+    if (Object.keys(oc).length) o.complexity.optionalCategoryChance = oc;
+    byId(raw.categories, 'Category settings', LIMITS.cats, o.categories, (id, x) => set([['enabled', optBool(x.enabled, `Category ${id} enabled`)], ['min', optInt(x.min, `Category ${id} min`)], ['max', optInt(x.max, `Category ${id} max`)]]));
+    byId(raw.items, 'Item settings', LIMITS.cats * LIMITS.items, o.items, (id, x) => set([['enabled', optBool(x.enabled, `Item ${id} enabled`)], ['weight', optNum(x.weight, 0, 10, 0.5, `Item ${id} weight`)]]));
+    const seen = new Set();
+    for (const r of arr(raw.custom, 'Your items').slice(0, LIMITS.cats * LIMITS.items)) {
+      if (!isPlainObject(r) || !intId(r.cat) || !intId(r.id) || seen.has(r.id)) { errs.push('Your items: dropped an unreadable or repeated item'); continue; }
+      const it = validateItem(r, 'Your items', errs); if (!it) continue;
+      seen.add(it.id); o.custom.push({ cat: r.cat, ...it, custom: true });
+    }
+    const ex = arr(raw.excludes, 'Your exclude rules').slice(0, LIMITS.excludes);
+    o.excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && intId(e[0]) && intId(e[1]) && e[0] !== e[1]).map(e => [e[0], e[1]]);
+    let dropped = ex.length - o.excludes.length;
+    for (const [k, v] of Object.entries(obj(raw.affinities, 'Your affinities')).slice(0, LIMITS.items)) {
+      const id = keyId(k); if (!id || !Array.isArray(v)) { dropped++; continue; }
+      const ok = v.filter(x => intId(x) && x !== id).slice(0, 20); dropped += v.length - ok.length;
+      if (ok.length) o.affinities[id] = ok;
+    }
+    const cb = arr(raw.combos, 'Your combos').slice(0, LIMITS.combos);
+    o.combos = cb.filter(x => isPlainObject(x) && intId(x.a) && intId(x.b) && x.a !== x.b).map(x => ({ a: x.a, b: x.b, weight: clampNumber(x.weight, 0, 10, 0.5) ?? 1 }));
+    dropped += cb.length - o.combos.length;
+    if (dropped) errs.push(`Dropped ${dropped} unreadable rule(s) for your items`);
+    return { overrides: o, errors: errs };
   }
 
   function validatePick(p) {
@@ -622,7 +686,7 @@ const Valid = (() => {
     return raw.slice(0, 30).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
       && (!current || (current.picks[l.cat] || []).some(p => p.item === l.item))).map(l => ({ cat: l.cat, item: l.item }));
   }
-  return { validateConfig, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject, nextItemId };
+  return { validateConfig, validateOverrides, emptyOverrides, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject, nextItemId };
 })();
 
 // ===== 6. STORAGE =====
@@ -678,73 +742,112 @@ const Store = (() => {
       return { ...e, picks };
     });
   }
-  // Text and behaviour of default categories and items come from DEFAULT_CONFIG; the saved copy keeps only
-  // the user's choices (on/off, weight, pick counts, odds). Default items missing from the saved copy are added,
-  // and saved non-custom items that are no longer defaults are dropped. Rules (excludes, affinities, combos)
-  // also come from the defaults; saved rules survive only where they mention a custom item.
-  const OWNED = ['name', 'say', 'one', 'many', 'rare', 'hold', 'foot', 'kind'];
-  function mergeWithDefaults(cfg) {
-    const d = Valid.validateConfig(DEFAULT_CONFIG).config;
-    const defItems = new Map(d.categories.flatMap(c => c.items.map(it => [it.id, it])));
-    for (const dc of d.categories) {
-      const c = cfg.categories.find(x => x.id === dc.id);
-      if (!c) { if (cfg.categories.length < LIMITS.cats) cfg.categories.push(dc); continue; }
-      c.label = dc.label; c.role = dc.role; c.free = dc.free;
+  // Saved settings hold only what the user changed (schema v3): see Valid.validateOverrides for the shape.
+  // Everything else comes from DEFAULT_CONFIG on every load: text, flags, which category an item is in, item
+  // order, rules, and every weight, pick count and odd the user never changed. Odds follow SPICE_PRESETS while a
+  // preset is chosen. A value set back to its default is not saved, so it follows later changes to the code too.
+  let DEF = null;
+  const clone = x => JSON.parse(JSON.stringify(x));
+  const defaults = () => clone(DEF || (DEF = Valid.validateConfig(DEFAULT_CONFIG).config));
+  const ODDS = Object.keys(DEFAULT_CONFIG.complexity).filter(k => k !== 'optionalCategoryChance');
+  function expectedOdds(d, spice, presets) {
+    const cx = clone(d.complexity), pr = Object.hasOwn(presets, spice) ? presets[spice] : null;
+    if (pr) { const { optionalCategoryChance: po, ...rest } = pr; Object.assign(cx, rest); Object.assign(cx.optionalCategoryChance, po); }
+    return cx;
+  }
+  function toOverrides(cfg, d = defaults(), presets = SPICE_PRESETS) {
+    const o = Valid.emptyOverrides(), ex = expectedOdds(d, cfg.spice, presets);
+    o.spice = cfg.spice;
+    for (const k of ODDS) if (cfg.complexity[k] !== ex[k]) o.complexity[k] = cfg.complexity[k];
+    const oc = {};
+    for (const c of cfg.categories) {
+      const v = cfg.complexity.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE;
+      if (v !== (ex.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) oc[c.id] = v;
     }
-    const present = new Set();
-    for (const c of cfg.categories) c.items = c.items.filter(it => {
-      if (it.custom) return true;
-      const di = defItems.get(it.id); if (!di) return false;
-      for (const f of OWNED) { if (di[f] === undefined) delete it[f]; else it[f] = di[f]; }
-      present.add(it.id); return true;
-    });
-    for (const dc of d.categories) {
-      const c = cfg.categories.find(x => x.id === dc.id);
-      if (c) for (const it of dc.items) if (!present.has(it.id) && c.items.length < LIMITS.items) c.items.push(it);
+    if (Object.keys(oc).length) o.complexity.optionalCategoryChance = oc;
+    const defCats = new Map(d.categories.map(c => [c.id, c])), defItems = new Map(d.categories.flatMap(c => c.items.map(it => [it.id, it])));
+    const diff = (x, def, fields) => { const e = {}; for (const f of fields) if (x[f] !== def[f]) e[f] = x[f]; return Object.keys(e).length ? e : null; };
+    for (const c of cfg.categories) {
+      const dc = defCats.get(c.id), ce = dc && diff(c, dc, ['enabled', 'min', 'max']);
+      if (ce) o.categories[c.id] = ce;
+      for (const it of c.items) {
+        if (it.custom) { o.custom.push({ cat: c.id, ...it }); continue; }
+        const di = defItems.get(it.id), ie = di && diff(it, di, ['enabled', 'weight']);
+        if (ie) o.items[it.id] = ie;
+      }
     }
-    const custom = id => !defItems.has(id);
-    cfg.excludes = [...d.excludes, ...cfg.excludes.filter(e => e.some(custom))];
-    cfg.combos = [...d.combos, ...cfg.combos.filter(x => custom(x.a) || custom(x.b))];
-    const aff = { ...d.affinities };
-    for (const [k, v] of Object.entries(cfg.affinities)) {
-      const keep = custom(Number(k)) ? v : v.filter(custom);
-      if (keep.length) aff[k] = [...new Set([...(aff[k] || []), ...keep])];
+    const mine = new Set(o.custom.map(x => x.id)), has = id => mine.has(id);
+    o.excludes = cfg.excludes.filter(e => e.some(has));
+    o.combos = cfg.combos.filter(x => has(x.a) || has(x.b));
+    for (const [k, v] of Object.entries(cfg.affinities)) { const keep = has(Number(k)) ? v : v.filter(has); if (keep.length) o.affinities[k] = keep; }
+    return o;
+  }
+  // Takes validated overrides. Overrides naming ids the defaults no longer have are ignored; a custom item whose
+  // category is gone is dropped. The result still goes through Valid.validateConfig.
+  function fromOverrides(o, d = defaults(), presets = SPICE_PRESETS) {
+    const cfg = clone(d), { optionalCategoryChance: oc, ...odds } = o.complexity;
+    cfg.spice = o.spice;
+    cfg.complexity = Object.assign(expectedOdds(d, o.spice, presets), odds);
+    Object.assign(cfg.complexity.optionalCategoryChance, oc);
+    const ids = new Set();
+    for (const c of cfg.categories) {
+      Object.assign(c, o.categories[c.id]);
+      for (const it of c.items) { Object.assign(it, o.items[it.id]); ids.add(it.id); }
     }
-    cfg.affinities = aff;
-    for (const [k, v] of Object.entries(d.complexity.optionalCategoryChance)) if (cfg.complexity.optionalCategoryChance[k] === undefined) cfg.complexity.optionalCategoryChance[k] = v;
-    return Valid.validateConfig(cfg); // merged result is re-validated (limits, references)
+    for (const { cat, ...it } of o.custom) {
+      const c = cfg.categories.find(x => x.id === cat);
+      if (c && !ids.has(it.id)) { c.items.push(it); ids.add(it.id); }
+    }
+    cfg.excludes.push(...o.excludes); cfg.combos.push(...o.combos);
+    for (const [k, v] of Object.entries(o.affinities)) cfg.affinities[k] = [...new Set([...(cfg.affinities[k] || []), ...v])];
+    return cfg;
+  }
+  // Parsed stored settings -> { config, errors, warnings }, or { note } when they can't be used at all.
+  // v0-v2 stored the full config: it is validated, then reduced to overrides like a fresh save.
+  function fromStored(parsed, d = defaults()) {
+    if (!isObj(parsed)) return { note: 'Saved settings had the wrong shape' };
+    const v = parsed.schemaVersion, errs = [];
+    let ov;
+    if (v === SCHEMA_VERSION) ov = parsed.overrides;
+    else {
+      let full;
+      if (v === 2) full = parsed.config;
+      else if (v === 1) full = migrate(1, parsed.config);
+      else if (v === undefined && Array.isArray(parsed.categories)) full = migrate(0, parsed);
+      else return { note: `Saved settings came from an unknown version (${String(v).slice(0, 8)})` };
+      const vc = Valid.validateConfig(full); errs.push(...vc.errors);
+      ov = toOverrides(vc.config, d);
+    }
+    const vo = Valid.validateOverrides(ov), vc = Valid.validateConfig(fromOverrides(vo.overrides, d));
+    return { config: vc.config, errors: [...errs, ...vo.errors, ...vc.errors], warnings: vc.warnings };
   }
   function loadConfig() {
-    const raw = get(K.config);
-    if (raw === null) return { ...mergeWithDefaults(Valid.validateConfig(DEFAULT_CONFIG).config), errors: [] };
-    let parsed = null, cfg = null, note = null;
-    try { parsed = JSON.parse(raw); } catch { note = 'Saved settings were not valid JSON'; }
-    if (parsed && isObj(parsed)) {
-      if (parsed.schemaVersion === SCHEMA_VERSION) cfg = parsed.config;
-      else if (parsed.schemaVersion === 1) cfg = migrate(1, parsed.config);
-      else if (parsed.schemaVersion === undefined && Array.isArray(parsed.categories)) cfg = migrate(0, parsed);
-      else note = `Saved settings came from an unknown version (${String(parsed.schemaVersion).slice(0, 8)})`;
-    } else if (!note) note = 'Saved settings had the wrong shape';
-    if (note) { set(K.backup, raw.slice(0, 200000)); const r = mergeWithDefaults(Valid.validateConfig(DEFAULT_CONFIG).config); return { ...r, errors: [note + '. Defaults restored; the old copy was kept as a backup.'] }; }
-    const v = Valid.validateConfig(cfg), m = mergeWithDefaults(v.config);
-    return { config: m.config, errors: v.errors.concat(m.errors), warnings: m.warnings };
+    const raw = get(K.config), d = defaults();
+    let r;
+    if (raw === null) r = { config: d, errors: [], warnings: Valid.validateConfig(d).warnings };
+    else { try { r = fromStored(JSON.parse(raw), d); } catch { r = { note: 'Saved settings were not valid JSON' }; } }
+    if (!r.note) return r;
+    set(K.backup, raw.slice(0, 200000));
+    return { config: d, errors: [r.note + '. Defaults restored; the old copy was kept as a backup.'], warnings: Valid.validateConfig(d).warnings };
   }
   function saveConfig(cfg) {
     const v = Valid.validateConfig(cfg);
     if (v.errors.length) return false; // never write a shape that needed repair
-    return set(K.config, JSON.stringify({ schemaVersion: SCHEMA_VERSION, config: v.config }));
+    return set(K.config, JSON.stringify({ schemaVersion: SCHEMA_VERSION, overrides: toOverrides(v.config) }));
   }
+  // State (history, locks) has its own version: 2 since picks and locks use ids.
+  const STATE_VERSION = 2;
   function loadState(config) {
     let raw = null; try { raw = JSON.parse(get(K.state) || 'null'); } catch { raw = null; }
     const r = isObj(raw) ? raw : {};
-    const current = r.schemaVersion === SCHEMA_VERSION;
+    const current = r.schemaVersion === STATE_VERSION;
     const h = Valid.validateHistory(current ? r.history : historyFromNames(r.history, config));
     return { history: h.history, locks: current ? Valid.validateLocks(r.locks, config, h.history[0]) : [], errors: h.errors };
   }
-  function saveState(history, locks) { set(K.state, JSON.stringify({ schemaVersion: SCHEMA_VERSION, history: history.slice(0, LIMITS.history), locks })); }
+  function saveState(history, locks) { set(K.state, JSON.stringify({ schemaVersion: STATE_VERSION, history: history.slice(0, LIMITS.history), locks })); }
   const pushHistory = (history, p) => [p, ...history].slice(0, LIMITS.history);
   function reset() { try { localStorage.removeItem(K.config); } catch {} }
-  return { loadConfig, saveConfig, loadState, saveState, pushHistory, mergeWithDefaults, migrate, historyFromNames, reset, K };
+  return { loadConfig, saveConfig, loadState, saveState, pushHistory, toOverrides, fromOverrides, fromStored, migrate, historyFromNames, reset, K };
 })();
 
 // ===== 7. STATE =====
@@ -958,7 +1061,17 @@ function runSelfTest(n = 10000) {
   const base = Valid.validateConfig(DEFAULT_CONFIG).config;
   ok(Valid.validateConfig(DEFAULT_CONFIG).errors.length === 0, `DEFAULT_CONFIG needs repair: ${Valid.validateConfig(DEFAULT_CONFIG).errors[0]}`);
   ok(base.excludes.length === DEFAULT_CONFIG.excludes.length && base.combos.length === DEFAULT_CONFIG.combos.length, 'DEFAULT_CONFIG has rules naming missing ids');
-  ok(base.categories.every(c => c.items.every(it => it.id < CUSTOM_ID_START)), 'a default item id is in the custom range');
+  // Ids: unique, below CUSTOM_ID_START, never a retired one.
+  const idProblems = (raw, retired) => {
+    const cats = raw.categories.map(c => c.id), items = raw.categories.flatMap(c => c.items.map(i => i.id)), p = [];
+    if (new Set(cats).size !== cats.length || new Set(items).size !== items.length) p.push('duplicate id');
+    if (cats.concat(items).some(i => !Number.isInteger(i) || i < 1 || i >= CUSTOM_ID_START)) p.push(`id outside 1–${CUSTOM_ID_START - 1}`);
+    const reused = [...cats.filter(i => retired.categories.includes(i)), ...items.filter(i => retired.items.includes(i))];
+    if (reused.length) p.push(`reuses retired id ${reused.join(', ')}`);
+    return p;
+  };
+  ok(idProblems(DEFAULT_CONFIG, RETIRED_IDS).length === 0, `DEFAULT_CONFIG ids: ${idProblems(DEFAULT_CONFIG, RETIRED_IDS).join('; ')}`);
+  ok(idProblems(DEFAULT_CONFIG, { categories: [CAT.line], items: [101] }).length === 1, 'retired id check does not fire');
   const CRIMP = 101, SLOPER = 102;
   const rng = Rand.seeded(42);
   for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
@@ -1021,25 +1134,82 @@ function runSelfTest(n = 10000) {
   { const r = Valid.validateConfig(bad.missingIds); ok(r.errors.filter(e => /had no id/.test(e)).length === 3 && r.config.categories[0].items.slice(0, 3).every(i => i.id >= CUSTOM_ID_START), 'missingIds: ids not assigned from the custom range'); }
   { const r = Valid.validateConfig(bad.danglingExclude).config; ok(r.excludes.length === 0 && r.combos.length === 0 && Object.keys(r.affinities).length === 0, 'danglingExclude: dangling or name-based rules survived'); }
 
-  // Merge: default items take text and flags from the code, keep the user's weight and on/off; stale rules are replaced.
+  // Saved settings are overrides only; everything the user didn't change follows the code.
   {
-    const saved = clone(base), crimp = saved.categories[0].items.find(i => i.id === CRIMP);
-    Object.assign(crimp, { name: 'Old crimp', many: 'old crimps', weight: 9, enabled: false, rare: true });
-    saved.categories[0].label = 'Old label';
-    saved.categories[0].items.push({ id: 450, name: 'Retired default', weight: 3, enabled: true }, { id: CUSTOM_ID_START + 4, name: 'My hold', weight: 2, enabled: true, custom: true });
-    saved.categories[3].items = saved.categories[3].items.filter(i => i.id !== 403);
-    saved.excludes = [[CRIMP, SLOPER], [CRIMP, CUSTOM_ID_START + 4]];
-    saved.combos = saved.combos.map(x => ({ ...x, weight: 10 }));
-    const m = Store.mergeWithDefaults(Valid.validateConfig(saved).config);
-    const c0 = m.config.categories[0], mc = c0.items.find(i => i.id === CRIMP);
-    ok(m.errors.length === 0, `merge: errors ${m.errors[0]}`);
-    ok(mc.name === 'Crimp' && mc.many === undefined && !mc.rare && mc.weight === 9 && mc.enabled === false, 'merge: default text not restored or user tuning lost');
-    ok(c0.label === 'Hold types', 'merge: category label not restored');
-    ok(!c0.items.some(i => i.id === 450) && c0.items.some(i => i.id === CUSTOM_ID_START + 4), 'merge: retired default kept or custom item lost');
-    ok(m.config.categories[3].items.some(i => i.id === 403), 'merge: missing default item not added');
-    ok(!m.config.excludes.some(e => e[0] === CRIMP && e[1] === SLOPER) && m.config.excludes.some(e => e[1] === CUSTOM_ID_START + 4) && m.config.excludes.length === base.excludes.length + 1, 'merge: excludes not rebuilt from defaults plus custom rules');
-    ok(m.config.combos.every(x => x.weight !== 10), 'merge: stale combo weights kept');
-    ok(Valid.validateConfig(Store.mergeWithDefaults(clone(m.config)).config).errors.length === 0 && JSON.stringify(Store.mergeWithDefaults(clone(m.config)).config) === JSON.stringify(m.config), 'merge: not idempotent');
+    const canon = x => JSON.stringify(x, (k, v) => Valid.isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+    const same = (a, b) => canon(a) === canon(b);
+    const F = (o, d = base, pr = SPICE_PRESETS) => Valid.validateConfig(Store.fromOverrides(Valid.validateOverrides(o).overrides, clone(d), pr));
+    const empty = Store.toOverrides(clone(base), clone(base));
+    ok(same(empty, Valid.emptyOverrides()), `untouched defaults saved as ${canon(empty).slice(0, 80)}`);
+    ok(same(F(empty).config, base) && F(empty).errors.length === 0, 'empty overrides do not give the defaults');
+    // A tuned config with custom items and rules round-trips, and only the changes are saved.
+    const t = clone(base), U = CUSTOM_ID_START;
+    t.categories[0].items.find(i => i.id === CRIMP).weight = 9; t.categories[0].items.find(i => i.id === SLOPER).enabled = false;
+    t.categories[2].min = 2; t.categories[5].enabled = false;
+    t.categories[0].items.push({ id: U, name: 'Tufa', weight: 4, enabled: true, custom: true });
+    t.categories[2].items.push({ id: U + 1, name: 'Mega dyno', weight: 2, enabled: true, custom: true, kind: 'dynamic' });
+    t.excludes.push([U, U + 1]); t.affinities[U] = [202]; t.affinities[CRIMP] = [...t.affinities[CRIMP], U]; t.combos.push({ a: U + 1, b: 305, weight: 2 });
+    t.spice = 'custom'; t.complexity.maxAttributes = 5; t.complexity.optionalCategoryChance[CAT.scale] = 0.5;
+    const tv = Valid.validateConfig(t); ok(tv.errors.length === 0, `tuned config needs repair: ${tv.errors[0]}`);
+    const to = Store.toOverrides(tv.config, clone(base));
+    ok(same(F(to).config, tv.config) && F(to).errors.length === 0, 'tuned config does not round-trip');
+    ok(Valid.validateOverrides(to).errors.length === 0 && same(Valid.validateOverrides(to).overrides, to), 'saved overrides are not clean');
+    ok(Object.keys(to.items).length === 2 && Object.keys(to.categories).length === 2 && to.custom.length === 2 && to.complexity.maxAttributes === 5
+      && to.complexity.optionalCategoryChance[CAT.scale] === 0.5 && Object.keys(to.complexity).length === 2
+      && to.excludes.length === 1 && to.combos.length === 1 && same(to.affinities, { [U]: [202], [CRIMP]: [U] }), `overrides hold more than the changes: ${canon(to).slice(0, 200)}`);
+
+    // Later changes to the code reach the saved settings.
+    const d2 = clone(base), h2 = d2.categories[0];
+    h2.items.find(i => i.id === CRIMP).weight = 2;                          // user changed it: keeps 9
+    h2.items.find(i => i.id === 103).weight = 1;                            // untouched: follows the code
+    h2.items = h2.items.filter(i => i.id !== SLOPER);                       // deleted (the user had it off)
+    h2.items.push({ id: 112, name: 'Arete', weight: 3, enabled: true });    // added
+    const moved = d2.categories[1].items.splice(0, 1)[0]; h2.items.push(moved); // moved from qualities to holds
+    d2.categories = d2.categories.filter(c => c.id !== CAT.line);           // deleted category
+    d2.categories[2].max = 3;                                               // untouched pick count
+    const d2v = Valid.validateConfig(d2).config, r = F(to, d2v).config, rh = r.categories[0];
+    ok(rh.items.find(i => i.id === CRIMP).weight === 9, 'code change: user weight lost');
+    ok(rh.items.find(i => i.id === 103).weight === 1, 'code change: untouched weight did not follow the code');
+    ok(!rh.items.some(i => i.id === SLOPER) && rh.items.some(i => i.id === 112), 'code change: deleted item kept or new item missing');
+    ok(rh.items.some(i => i.id === moved.id) && !r.categories[1].items.some(i => i.id === moved.id), 'code change: moved item not moved');
+    ok(!r.categories.some(c => c.id === CAT.line), 'code change: deleted category kept');
+    ok(r.categories[2].max === 3 && r.categories[2].min === 2, 'code change: pick counts wrong');
+    ok(rh.items.some(i => i.id === U) && r.categories[2].items.some(i => i.id === U + 1), 'code change: custom item lost');
+    ok(rh.items.findIndex(i => i.id === U) > rh.items.findIndex(i => i.id === 112), 'code change: custom items not after the defaults');
+    // Presets: odds follow the code while a preset is chosen, not once the user has custom odds.
+    const sp = clone(base), pr = SPICE_PRESETS.spicy;
+    sp.spice = 'spicy'; Object.assign(sp.complexity, pr, { optionalCategoryChance: { ...sp.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } });
+    const so = Store.toOverrides(Valid.validateConfig(sp).config, clone(base));
+    ok(so.spice === 'spicy' && Object.keys(so.complexity).length === 0, 'preset odds were saved');
+    const p2 = { ...SPICE_PRESETS, spicy: { ...pr, maxAttributes: 7 }, medium: { ...SPICE_PRESETS.medium, maxAttributes: 2 } };
+    ok(F(so, base, p2).config.complexity.maxAttributes === 7, 'preset change did not reach a preset user');
+    ok(F(to, base, p2).config.complexity.maxAttributes === 5, 'preset change reached a custom user');
+
+    // Bad stored overrides are repaired, and the repair is clean and rollable.
+    const badO = {
+      notObject: 'x', nullish: null,
+      badIds: JSON.parse('{"items":{"abc":{"weight":2},"__proto__":{"weight":1},"101":{"weight":"NaN","enabled":"yes"},"102":"no","103":{"weight":99}},"categories":{"1":{"min":-1,"max":2.5},"x":{}},"complexity":"no"}'),
+      badCustom: { custom: [{ cat: 99, id: U, name: 'Lost' }, { cat: 1, name: 'No id' }, { cat: 1, id: U + 1, name: 'Heavy', weight: 99 }, { cat: 1, id: U + 1, name: 'Dup' }, 'junk', { cat: 1, id: U + 2, name: '' }] },
+      badOdds: { spice: 'hot', complexity: { maxAttributes: 99, comboChance: 'x', optionalCategoryChance: { 4: 'x', abc: 1, 5: 2 } }, excludes: [[1], ['a', 'b'], [U, U]], affinities: { x: [1], 101: 'no', 102: [102, 'a'] }, combos: [{ a: 1 }, 'x'], custom: {} }
+    };
+    for (const [k, raw] of Object.entries(badO)) {
+      let r; try { r = Valid.validateOverrides(raw); } catch (e) { fail.push(`validateOverrides threw on ${k}: ${e.message}`); continue; }
+      ok(r.errors.length > 0, `${k}: bad overrides not reported`);
+      const again = Valid.validateOverrides(r.overrides);
+      ok(again.errors.length === 0 && same(again.overrides, r.overrides), `${k}: repaired overrides not clean (${again.errors[0]})`);
+      try { const c = F(r.overrides).config; ok(Valid.validateConfig(c).errors.length === 0, `${k}: config not clean`); for (let i = 0; i < 100; i++) Gen.generate(c, {}, rng); } catch (e) { fail.push(`${k}: building or rolling threw ${e.message}`); }
+    }
+    { const r = Valid.validateOverrides(badO.badCustom).overrides; ok(r.custom.length === 2 && r.custom[1].weight === 10 && !F(r).config.categories.some(c => c.items.some(i => i.name === 'Lost')), 'badCustom: wrong items kept'); }
+    { const r = Valid.validateOverrides(badO.badIds).overrides; ok(same(r.items, { 103: { weight: 10 } }) && same(r.categories, {}), `badIds: kept ${canon(r.items)}`); }
+
+    // Schema v2 stored the full config: it becomes overrides, with stale text dropped.
+    const v2 = clone(base); Object.assign(v2.categories[0].items.find(i => i.id === CRIMP), { name: 'Old crimp', weight: 9 }); v2.categories[0].label = 'Old label';
+    v2.categories[0].items.push({ id: 450, name: 'Retired default', weight: 3, enabled: true });
+    const m2 = Store.fromStored({ schemaVersion: 2, config: v2 }, clone(base));
+    ok(m2.errors.length === 0, `migrate v2: errors ${m2.errors[0]}`);
+    ok(m2.config.categories[0].label === 'Hold types' && m2.config.categories[0].items[0].name === 'Crimp' && m2.config.categories[0].items[0].weight === 9 && !m2.config.categories[0].items.some(i => i.id === 450), 'migrate v2: wrong result');
+    ok(same(Store.toOverrides(Store.fromStored({ schemaVersion: 2, config: clone(base) }, clone(base)).config, clone(base)), Valid.emptyOverrides()), 'migrate v2: untouched config not empty overrides');
+    ok(Store.fromStored({ schemaVersion: 9 }).note && Store.fromStored([]).note, 'unknown version or shape not refused');
   }
 
   // Migration from schema v1 (text ids, references by name).
@@ -1058,8 +1228,8 @@ function runSelfTest(n = 10000) {
     v1.categories[0].items.push({ name: 'Tufa', weight: 4, enabled: true, custom: true }, { name: 'Long gone', weight: 4, enabled: true });
     v1.categories[2].items.push({ name: 'Mega dyno', weight: 4, enabled: true, custom: true });
     v1.excludes.push(['Tufa', 'Mega dyno']); v1.affinities.Tufa = ['Compression'];
-    const v = Valid.validateConfig(Store.migrate(1, clone(v1))), m = Store.mergeWithDefaults(v.config), cfg = m.config;
-    ok(v.errors.length === 0 && m.errors.length === 0, `migrate v1: errors ${v.errors[0] || m.errors[0]}`);
+    const m = Store.fromStored({ schemaVersion: 1, config: clone(v1) }), cfg = m.config;
+    ok(!m.note && m.errors.length === 0, `migrate v1: errors ${m.note || m.errors[0]}`);
     ok(cfg.categories.map(c => c.id).join() === base.categories.map(c => c.id).join(), 'migrate v1: category ids not mapped');
     const h = cfg.categories[0].items, tufa = h.find(i => i.name === 'Tufa'), mega = cfg.categories[2].items.find(i => i.name === 'Mega dyno');
     ok(h.find(i => i.id === 103).weight === 8, 'migrate v1: user weight lost');
