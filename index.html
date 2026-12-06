@@ -755,8 +755,13 @@ const Valid = (() => {
 // The only code that touches localStorage. Loads always pass through Valid; saves validate first.
 const Store = (() => {
   const K = { config: 'sprayPrompt.config', state: 'sprayPrompt.state', backup: 'sprayPrompt.config_corrupt_backup' };
-  const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
-  const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+  // Storage is looked up on each call so the self-test can swap in a fake (useStorage) and never touch the
+  // user's real data. Every access is guarded: storage can be missing, blocked or full.
+  let storage = null;
+  const store = () => storage || globalThis.localStorage;
+  const useStorage = s => { const prev = storage; storage = s; return prev; };
+  const get = k => { try { return store().getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { store().setItem(k, v); return true; } catch { return false; } };
   const isObj = Valid.isPlainObject;
   const oldCatId = k => Object.hasOwn(CAT, k) ? CAT[k] : 0;
   // Schema v0 (bare config) and v1 used text category ids and referred to items by name.
@@ -870,7 +875,7 @@ const Store = (() => {
     if (!isObj(parsed)) return { note: 'Saved settings had the wrong shape' };
     const v = parsed.schemaVersion, errs = [];
     let ov;
-    if (v === SCHEMA_VERSION) ov = parsed.overrides;
+    if (v === SCHEMA_VERSION) { if (!isObj(parsed.overrides)) return { note: 'Saved settings had no readable overrides' }; ov = parsed.overrides; }
     else {
       let full;
       if (v === 2) full = parsed.config;
@@ -887,7 +892,11 @@ const Store = (() => {
     const raw = get(K.config), d = defaults();
     let r;
     if (raw === null) r = { config: d, errors: [], warnings: Valid.validateConfig(d).warnings };
-    else { try { r = fromStored(JSON.parse(raw), d); } catch { r = { note: 'Saved settings were not valid JSON' }; } }
+    else {
+      let parsed, ok = true;
+      try { parsed = JSON.parse(raw); } catch { ok = false; r = { note: 'Saved settings were not valid JSON' }; }
+      if (ok) { try { r = fromStored(parsed, d); } catch (e) { r = { note: `Saved settings could not be read (${String(e?.message).slice(0, LIMITS.name)})` }; } }
+    }
     if (!r.note) return r;
     set(K.backup, raw.slice(0, LIMITS.backupChars));
     return { config: d, errors: [r.note + '. Defaults restored; the old copy was kept as a backup.'], warnings: Valid.validateConfig(d).warnings };
@@ -899,31 +908,42 @@ const Store = (() => {
   }
   // State (history, locks) has its own version: 2 since picks and locks use ids.
   const STATE_VERSION = 2;
+  // History and locks are cheap to lose, so damage clears them (with a notice) rather than keeping a backup.
+  // Old formats: no schemaVersion (v0) or 1 (v1), both name-based. Any other version is unknown.
   function loadState(config) {
-    let raw = null; try { raw = JSON.parse(get(K.state) || 'null'); } catch { raw = null; }
-    const r = isObj(raw) ? raw : {};
-    const current = r.schemaVersion === STATE_VERSION;
-    const h = Valid.validateHistory(current ? r.history : historyFromNames(r.history, config));
-    return { history: h.history, locks: current ? Valid.validateLocks(r.locks, config, h.history[0]) : [], errors: h.errors };
+    const raw = get(K.state); if (raw === null) return { history: [], locks: [], errors: [] };
+    const cleared = why => ({ history: [], locks: [], errors: [why] });
+    try {
+      const r = JSON.parse(raw);
+      if (!isObj(r)) return cleared('History unreadable, cleared');
+      const v = r.schemaVersion, current = v === STATE_VERSION;
+      if (!current && v !== undefined && v !== 1) return cleared('History came from an unknown version, cleared');
+      const h = Valid.validateHistory(current ? r.history : historyFromNames(r.history, config));
+      return { history: h.history, locks: current ? Valid.validateLocks(r.locks, config, h.history[0]) : [], errors: h.errors };
+    } catch { return cleared('History unreadable, cleared'); }
   }
-  function saveState(history, locks) { set(K.state, JSON.stringify({ schemaVersion: STATE_VERSION, history: history.slice(0, LIMITS.history), locks })); }
+  function saveState(history, locks) { return set(K.state, JSON.stringify({ schemaVersion: STATE_VERSION, history: history.slice(0, LIMITS.history), locks })); }
   const pushHistory = (history, p) => [p, ...history].slice(0, LIMITS.history);
-  function reset() { try { localStorage.removeItem(K.config); } catch {} }
-  return { loadConfig, saveConfig, loadState, saveState, pushHistory, toOverrides, fromOverrides, fromStored, migrate, historyFromNames, reset, K };
+  function reset() { try { store().removeItem(K.config); } catch {} }
+  return { loadConfig, saveConfig, loadState, saveState, useStorage, pushHistory, toOverrides, fromOverrides, fromStored, migrate, historyFromNames, reset, K };
 })();
 
 // ===== 7. STATE =====
 // The only mutable app state. setState saves and re-renders.
 const state = { config: null, current: null, locks: [], history: [], notices: [], warnings: [], view: 'main' };
+// Storage full or blocked (e.g. private browsing). Shown with the other warnings on the settings screen;
+// warnings are recomputed on each settings change, so it goes away at the first change that saves.
+const SAVE_FAILED = 'Settings and history can’t be saved on this device (storage is full or blocked). Changes last until you close the page.';
+const saveFailed = () => { if (!state.warnings.includes(SAVE_FAILED)) state.warnings = [...state.warnings, SAVE_FAILED]; };
 function setState(patch, opts = {}) {
   Object.assign(state, patch);
   if ('config' in patch) {
     const v = Valid.validateConfig(state.config);
     state.config = v.config; state.warnings = v.warnings;
     state.locks = Valid.validateLocks(state.locks, state.config, state.current);
-    Store.saveConfig(state.config);
+    if (!Store.saveConfig(state.config)) saveFailed();
   }
-  if ('history' in patch || 'locks' in patch || 'current' in patch) Store.saveState(state.history, state.locks);
+  if (('history' in patch || 'locks' in patch || 'current' in patch) && !Store.saveState(state.history, state.locks)) saveFailed();
   if (opts.render !== false) Render.all(opts);
 }
 
@@ -1137,6 +1157,9 @@ function selfTestBody(n, seed) {
   const rngFor = label => Rand.seeded(seed ^ labelHash(label));
   const ok = (cond, msg) => { if (!cond) fail.push(msg); };
   const clone = x => JSON.parse(JSON.stringify(x));
+  // Deep equality that ignores key order.
+  const canon = x => JSON.stringify(x, (k, v) => Valid.isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+  const same = (a, b) => canon(a) === canon(b);
   const base = Valid.validateConfig(DEFAULT_CONFIG).config;
   ok(Valid.validateConfig(DEFAULT_CONFIG).errors.length === 0, `DEFAULT_CONFIG needs repair: ${Valid.validateConfig(DEFAULT_CONFIG).errors[0]}`);
   ok(base.excludes.length === DEFAULT_CONFIG.excludes.length && base.combos.length === DEFAULT_CONFIG.combos.length, 'DEFAULT_CONFIG has rules naming missing ids');
@@ -1229,8 +1252,6 @@ function selfTestBody(n, seed) {
 
   // Saved settings are overrides only; everything the user didn't change follows the code.
   {
-    const canon = x => JSON.stringify(x, (k, v) => Valid.isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
-    const same = (a, b) => canon(a) === canon(b);
     const F = (o, d = base, pr = SPICE_PRESETS) => Valid.validateConfig(Store.fromOverrides(Valid.validateOverrides(o).overrides, clone(d), pr));
     const empty = Store.toOverrides(clone(base), clone(base));
     ok(same(empty, Valid.emptyOverrides()), `untouched defaults saved as ${canon(empty).slice(0, 80)}`);
@@ -1357,6 +1378,37 @@ function selfTestBody(n, seed) {
       for (let i = 0; i < 200; i++) { p = Gen.generate(base, { prev: p }, rng); ps.push(p.picks); const r = Gen.rerollOne(base, p, CAT.moves, 0, [], rng); if (r) ps.push(r.picks); }
       return JSON.stringify(ps); };
     ok(roll() === roll(), 'determinism: the same seed gave different prompts');
+  }
+
+  // Loading from raw stored text, against a fake storage so the user's real data is never touched.
+  {
+    const fake = (failWrites = false) => { const m = new Map(); return { m,
+      getItem: k => m.has(k) ? m.get(k) : null, removeItem: k => { m.delete(k); },
+      setItem: (k, v) => { if (failWrites) throw new Error('QuotaExceededError'); m.set(k, String(v)); } }; };
+    const K = Store.K, prev = Store.useStorage(null);
+    try {
+      const loadWith = (key, raw) => { const f = fake(); if (raw !== undefined) f.m.set(key, raw); Store.useStorage(f); return f; };
+      const isDefaults = c => same(c, base);
+      let f = loadWith(K.config, '{oops'), r = Store.loadConfig();
+      ok(isDefaults(r.config) && r.errors.length === 1 && /not valid JSON/.test(r.errors[0]) && f.m.get(K.backup) === '{oops', 'load: invalid JSON not backed up and reset');
+      const junk = JSON.stringify({ schemaVersion: SCHEMA_VERSION, overrides: 'junk' });
+      f = loadWith(K.config, junk); r = Store.loadConfig();
+      ok(isDefaults(r.config) && /no readable overrides/.test(r.errors[0]) && f.m.get(K.backup) === junk, 'load: unreadable overrides not backed up');
+      f = loadWith(K.config); r = Store.loadConfig();
+      ok(isDefaults(r.config) && r.errors.length === 0 && !f.m.has(K.backup), 'load: empty storage did not give clean defaults');
+      const cfg = clone(base); cfg.categories[0].items[0].weight = 9; cfg.spice = 'spicy';
+      Object.assign(cfg.complexity, SPICE_PRESETS.spicy, { optionalCategoryChance: { ...SPICE_PRESETS.spicy.optionalCategoryChance } });
+      f = loadWith(K.config); ok(Store.saveConfig(cfg), 'save: valid config refused');
+      r = Store.loadConfig(); ok(r.errors.length === 0 && same(r.config, Valid.validateConfig(cfg).config), 'save/load: config did not round-trip');
+      for (const [why, raw, msg] of [['garbage', '{oops', /unreadable/], ['not an object', '[1,2]', /unreadable/],
+        ['future version', JSON.stringify({ schemaVersion: 99, history: [{ at: 1, picks: {} }] }), /unknown version/]]) {
+        loadWith(K.state, raw); let s = null;
+        try { s = Store.loadState(base); } catch (e) { fail.push(`load state (${why}) threw ${e.message}`); continue; }
+        ok(s.history.length === 0 && s.locks.length === 0 && s.errors.length === 1 && msg.test(s.errors[0]), `load state (${why}): got ${JSON.stringify(s.errors)}`);
+      }
+      Store.useStorage(fake(true));
+      ok(Store.saveConfig(base) === false && Store.saveState([], []) === false, 'save: storage failure not reported');
+    } finally { Store.useStorage(prev); }
   }
 
   // Display uses current text where the ids still exist, stored text otherwise.
