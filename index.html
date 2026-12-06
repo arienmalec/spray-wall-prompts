@@ -640,7 +640,7 @@ const Gen = (() => {
     const p = c.items.filter(it => usable(it) && it.id !== cur.item && !chosen.has(it.id) && !excluded(config, it.id, chosen));
     const it = weightedItem(config, p, chosen, rng);
     if (!it) return null;
-    const next = JSON.parse(JSON.stringify(prompt));
+    const next = structuredClone(prompt);   // copy, so the caller's prompt (and history) isn't mutated
     next.picks[catId][idx] = makePick(c, it);
     if (c.role === 'holds') clearTargetsOn(next.picks, cur.item, locks);
     resolveTargets(config, next.picks, rng);
@@ -1179,16 +1179,19 @@ const Store = (() => {
   // order, rules, and every weight, pick count and odd the user never changed. Odds follow SPICE_PRESETS while a
   // preset is chosen. A value set back to its default is not saved, so it follows later changes to the code too.
   let DEF = null;
-  const clone = x => JSON.parse(JSON.stringify(x));
-  /** A fresh copy of the validated DEFAULT_CONFIG (validated once, then cached). */
-  const defaults = () => clone(DEF || (DEF = Valid.validateConfig(DEFAULT_CONFIG).config));
+  /**
+   * A fresh copy of the validated DEFAULT_CONFIG (validated once, then cached). Callers edit what they get,
+   * so each gets its own copy and the cached defaults are never mutated.
+   */
+  const defaults = () => structuredClone(DEF || (DEF = Valid.validateConfig(DEFAULT_CONFIG).config));
   const ODDS = Object.keys(DEFAULT_CONFIG.complexity).filter(k => k !== 'optionalCategoryChance');
   /**
    * The odds a config gets without overrides: the defaults' odds, replaced by the preset's when `spice` names
    * one. Overrides are measured against these.
    */
   function expectedOdds(d, spice, presets) {
-    const cx = clone(d.complexity), pr = Object.hasOwn(presets, spice) ? presets[spice] : null;
+    // Copy: the preset's odds are written over it, and `d` must not change.
+    const cx = structuredClone(d.complexity), pr = Object.hasOwn(presets, spice) ? presets[spice] : null;
     if (pr) { const { optionalCategoryChance: po, ...rest } = pr; Object.assign(cx, rest); Object.assign(cx.optionalCategoryChance, po); }
     return cx;
   }
@@ -1258,7 +1261,8 @@ const Store = (() => {
    * @returns {*} an unvalidated config
    */
   function fromOverrides(o, d = defaults(), presets = SPICE_PRESETS) {
-    const cfg = clone(d), { optionalCategoryChance: oc, ...odds } = o.complexity;
+    // Copy: the overrides are applied in place, and `d` must not change.
+    const cfg = structuredClone(d), { optionalCategoryChance: oc, ...odds } = o.complexity;
     cfg.spice = o.spice;
     cfg.complexity = Object.assign(expectedOdds(d, o.spice, presets), odds);
     Object.assign(cfg.complexity.optionalCategoryChance, oc);
@@ -1541,8 +1545,11 @@ const Render = (() => {
 // Validate input, then setState. Nothing else.
 const Events = (() => {
   const $ = id => document.getElementById(id);
-  /** A copy of the config to edit before passing it to setState. */
-  const draft = () => JSON.parse(JSON.stringify(state.config));
+  /**
+   * A copy of the config to edit before passing it to setState. Handlers never mutate state.config itself:
+   * setState is the only way state changes.
+   */
+  const draft = () => structuredClone(state.config);
   /** Show `msg` under field `id` ('' clears it). */
   const showErr = (id, msg) => { const e = $(id + '-err'); if (e) e.textContent = msg; };
   let wake = null;

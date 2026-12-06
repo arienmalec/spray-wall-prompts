@@ -34,7 +34,8 @@ function selfTestContext(n, seed) {
   // One independent stream per test, keyed by label, so adding or reordering tests never shifts another's draws.
   const rngFor = label => Rand.seeded(seed ^ labelHash(label));
   const ok = (cond, msg) => { if (!cond) fail.push(msg); };
-  const clone = x => JSON.parse(JSON.stringify(x));
+  // Deep copy: tests edit copies, so `base` and other fixtures are never mutated between tests.
+  const clone = structuredClone;
   // Deep equality that ignores key order.
   const canon = x => JSON.stringify(x, (k, v) => Valid.isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
   const same = (a, b) => canon(a) === canon(b);
