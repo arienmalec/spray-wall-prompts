@@ -280,12 +280,45 @@ const SPICE_PRESETS = {
 };
 const ROLES = ['holds', 'qualities', 'moves', 'scale', 'line', 'twist', 'extra'];
 const KINDS = ['static', 'dynamic', 'footwork'];
-const LIMITS = { items: 60, cats: 20, combos: 50, excludes: 200, history: 10, name: 40, say: 80 };
-const DEFAULT_OPTIONAL_CHANCE = 0.3;
+// Size caps. Valid truncates anything longer, so damaged or hostile saved data can't grow without bound.
+const LIMITS = {
+  items: 60, cats: 20, combos: 50, excludes: 200, history: 10,
+  name: 40,              // characters in an item name, short phrasing or target hold
+  say: 80,               // characters in an item's sentence text
+  pickText: 120,         // characters in a pick's text snapshot (say plus "to a <target>")
+  picksPerCat: 10,       // picks per category in one history entry
+  locks: 30,
+  affinityTargets: 20,   // items one affinity rule may link to
+  backupChars: 200000,   // characters of unreadable settings kept in the corrupt-settings backup
+  snippet: 12            // characters of a bad value quoted in a repair message
+};
+// Allowed range and rounding step of each number the user can edit. Valid clamps and rounds to these;
+// the settings screen uses them for its inputs. sliderStep is the coarser step offered by the UI.
+const RANGES = {
+  weight:         { min: 0, max: 10, step: 0.5 },                    // item and combo weights
+  chance:         { min: 0, max: 1,  step: 0.01, sliderStep: 0.05 }, // every probability in complexity
+  maxAttributes:  { min: 1, max: 8,  step: 1 },
+  coherenceBoost: { min: 1, max: 5,  step: 0.5 }
+};
+const DEFAULT_OPTIONAL_CHANCE = 0.3;   // odds an optional category appears when its preset gives none
+const DEFAULT_ITEM_WEIGHT = 3;         // items saved without a weight, and new custom items
+const DEFAULT_COMBO_WEIGHT = 1;        // combos saved without a valid weight
 
 // ===== 2. RNG AND SAMPLING =====
 const Rand = (() => {
-  const seeded = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  // mulberry32 (Tommy Ettinger): a small 32-bit PRNG, good enough for reproducible tests, not for security.
+  // Each call advances the state by a fixed odd increment (a Weyl sequence) and scrambles it with
+  // xorshift-multiply rounds. The shift amounts (15, 7, 14) and the multiplier tweak (61) are the
+  // algorithm's published constants; changing any of them changes every seeded sequence the self-test sees.
+  const WEYL_INCREMENT = 0x6D2B79F5;
+  const TWO_POW_32 = 2 ** 32;   // maps a uint32 into [0, 1)
+  const seeded = seed => () => {
+    seed |= 0;
+    seed = seed + WEYL_INCREMENT | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / TWO_POW_32;
+  };
   const randInt = (min, max, rng = Math.random) => min + Math.floor(rng() * (max - min + 1));
   // items: [{ w, ... }]. Returns index, or -1 if nothing has positive weight.
   const weightedIndex = (items, rng = Math.random) => {
@@ -309,6 +342,12 @@ const Rand = (() => {
 // pick = { cat, item, name, text, target?, targetItem? }. Ids are what matter; name/text/target are a
 // snapshot so the pick still renders if the item is later removed. livePick refreshes them from the config.
 const Gen = (() => {
+  // Cap on an item's combined affinity multiplier (coherenceBoost per related item already chosen),
+  // so a heavily linked item can't crowd out everything else.
+  const MAX_AFFINITY_MULTIPLIER = 25;
+  // When a roll asks for a two-move sequence, the share taken from the curated combos list;
+  // the rest pair two moves of contrasting kind.
+  const CURATED_COMBO_CHANCE = 0.5;
   const lower = s => s.toLowerCase();
   const art = s => (/^[aeiou]/i.test(s) ? 'an ' : 'a ');
   const holdOne = it => it.one || art(it.name) + lower(it.name);
@@ -320,7 +359,7 @@ const Gen = (() => {
   const boostOf = (config, id, chosen) => {
     let m = 1; const f = config.complexity.coherenceBoost;
     for (const c of chosen) { if ((config.affinities[c] || []).includes(id) || (config.affinities[id] || []).includes(c)) m *= f; }
-    return Math.min(m, 25);
+    return Math.min(m, MAX_AFFINITY_MULTIPLIER);
   };
   const isRequired = c => c.enabled && c.min > 0;
 
@@ -393,7 +432,7 @@ const Gen = (() => {
       }
       count = Math.max(count, locked.length);
       let out = locked.slice();
-      if (wantsCombo && out.length === 0 && count >= 2 && rng() < 0.5) {
+      if (wantsCombo && out.length === 0 && count >= 2 && rng() < CURATED_COMBO_CHANCE) {
         const cb = curatedCombo(config, chosen, rng);
         if (cb && cb.cat === c) { out = [makePick(c, cb.A), makePick(c, cb.B)]; chosen.add(cb.a); chosen.add(cb.b); }
       }
@@ -486,19 +525,21 @@ const Fmt = (() => {
 // Pure. Repairs rather than rejects; every repair is reported in errors[].
 const Valid = (() => {
   const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+  // toFixed(4) drops float noise from rounding to a step (0.07 / 0.01 * 0.01 is 0.07000000000000001).
   const clampNumber = (v, lo, hi, step) => { if (typeof v !== 'number' || !Number.isFinite(v)) return null; let n = Math.min(hi, Math.max(lo, v)); if (step) n = Math.round(n / step) * step; return +n.toFixed(4); };
+  const clampTo = (v, range) => clampNumber(v, range.min, range.max, range.step);
   const cleanString = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max) : '';
   const SPICES = [...Object.keys(SPICE_PRESETS), 'custom'];
-  const MAX_ID = 999999999;
+  const MAX_ID = 999999999;   // nine digits: keyId's pattern below must accept exactly 1..MAX_ID
   const intId = v => Number.isInteger(v) && v > 0 && v <= MAX_ID ? v : 0;     // ids in values
   const keyId = k => /^[1-9]\d{0,8}$/.test(k) ? Number(k) : 0;                 // ids as object keys
   const nextItemId = config => Math.max(CUSTOM_ID_START - 1, ...config.categories.flatMap(c => c.items.map(it => it.id || 0))) + 1;
   const bool = (v, def, errs, where) => { if (v === undefined) return def; if (typeof v === 'boolean') return v; errs.push(`${where}: not true/false, used ${def}`); return def; };
-  const num = (v, lo, hi, step, def, errs, where) => {
+  const num = (v, range, def, errs, where) => {
     if (v === undefined) return def;
-    const n = clampNumber(v, lo, hi, step);
+    const n = clampTo(v, range);
     if (n === null) { errs.push(`${where}: not a number, used ${def}`); return def; }
-    if (n !== v) errs.push(`${where}: ${String(v).slice(0, 12)} adjusted to ${n}`);
+    if (n !== v) errs.push(`${where}: ${String(v).slice(0, LIMITS.snippet)} adjusted to ${n}`);
     return n;
   };
 
@@ -509,7 +550,7 @@ const Valid = (() => {
     if (!name) { errs.push(`${where}: dropped an item with no name`); return null; }
     if (typeof raw.name === 'string' && raw.name.trim() !== name) errs.push(`${where}: shortened or cleaned name "${name}"`);
     const w = `${where} › ${name}`;
-    const it = { id: intId(raw.id), name, weight: num(raw.weight, 0, 10, 0.5, 3, errs, `${w} weight`), enabled: bool(raw.enabled, true, errs, `${w} enabled`) };
+    const it = { id: intId(raw.id), name, weight: num(raw.weight, RANGES.weight, DEFAULT_ITEM_WEIGHT, errs, `${w} weight`), enabled: bool(raw.enabled, true, errs, `${w} enabled`) };
     for (const f of ['rare', 'hold', 'foot', 'custom']) { const b = bool(raw[f], false, errs, `${w} ${f}`); if (b) it[f] = true; }
     if (raw.kind !== undefined) { if (KINDS.includes(raw.kind)) it.kind = raw.kind; else { it.kind = 'static'; errs.push(`${w}: unknown kind, used static`); } }
     for (const [f, max] of [['say', LIMITS.say], ['one', LIMITS.name], ['many', LIMITS.say]]) { const s = cleanString(raw[f], max); if (s) it[f] = s; }
@@ -557,13 +598,13 @@ const Valid = (() => {
     const dc = DEFAULT_CONFIG.complexity;
     const oc = isPlainObject(rc.optionalCategoryChance) ? rc.optionalCategoryChance : {};
     const optionalCategoryChance = {};
-    for (const c of categories) { if (oc[c.id] !== undefined) optionalCategoryChance[c.id] = num(oc[c.id], 0, 1, 0.01, DEFAULT_OPTIONAL_CHANCE, errs, `${c.label} chance`); }
+    for (const c of categories) { if (oc[c.id] !== undefined) optionalCategoryChance[c.id] = num(oc[c.id], RANGES.chance, DEFAULT_OPTIONAL_CHANCE, errs, `${c.label} chance`); }
     const complexity = {
-      maxAttributes: num(rc.maxAttributes, 1, 8, 1, dc.maxAttributes, errs, 'Max attributes'),
-      extraPickChance: num(rc.extraPickChance, 0, 1, 0.01, dc.extraPickChance, errs, 'Extra pick chance'),
-      comboChance: num(rc.comboChance, 0, 1, 0.01, dc.comboChance, errs, 'Combo chance'),
-      rareChance: num(rc.rareChance, 0, 1, 0.01, dc.rareChance, errs, 'Rare chance'),
-      coherenceBoost: num(rc.coherenceBoost, 1, 5, 0.5, dc.coherenceBoost, errs, 'Coherence boost'),
+      maxAttributes: num(rc.maxAttributes, RANGES.maxAttributes, dc.maxAttributes, errs, 'Max attributes'),
+      extraPickChance: num(rc.extraPickChance, RANGES.chance, dc.extraPickChance, errs, 'Extra pick chance'),
+      comboChance: num(rc.comboChance, RANGES.chance, dc.comboChance, errs, 'Combo chance'),
+      rareChance: num(rc.rareChance, RANGES.chance, dc.rareChance, errs, 'Rare chance'),
+      coherenceBoost: num(rc.coherenceBoost, RANGES.coherenceBoost, dc.coherenceBoost, errs, 'Coherence boost'),
       optionalCategoryChance
     };
     const spice = SPICES.includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
@@ -575,14 +616,14 @@ const Valid = (() => {
     if (isPlainObject(raw.affinities)) for (const [k, v] of Object.entries(raw.affinities)) {
       const kid = keyId(k);
       if (!ids.has(kid) || !Array.isArray(v)) { dropped++; continue; }
-      const ok = v.filter(x => ids.has(intId(x)) && x !== kid).slice(0, 20); dropped += v.length - ok.length;
+      const ok = v.filter(x => ids.has(intId(x)) && x !== kid).slice(0, LIMITS.affinityTargets); dropped += v.length - ok.length;
       if (ok.length) affinities[kid] = ok;
     }
     if (dropped) errs.push(`Dropped ${dropped} affinity link(s) naming missing items`);
     let cb = Array.isArray(raw.combos) ? raw.combos : [];
     if (cb.length > LIMITS.combos) { errs.push(`Kept the first ${LIMITS.combos} combos`); cb = cb.slice(0, LIMITS.combos); }
     const combos = cb.filter(x => isPlainObject(x) && moveIds.has(intId(x.a)) && moveIds.has(intId(x.b)) && x.a !== x.b)
-      .map(x => ({ a: x.a, b: x.b, weight: clampNumber(x.weight, 0, 10, 0.5) ?? 1 }));
+      .map(x => ({ a: x.a, b: x.b, weight: clampTo(x.weight, RANGES.weight) ?? DEFAULT_COMBO_WEIGHT }));
     if (combos.length !== cb.length) errs.push(`Dropped ${cb.length - combos.length} combo(s) naming missing moves`);
     for (const c of categories) {
       if (c.enabled && c.min > 0 && !c.items.some(it => it.enabled && it.weight > 0 && !it.rare))
@@ -594,17 +635,17 @@ const Valid = (() => {
   // Saved settings (schema v3) hold only what the user changed from the defaults; see Store.toOverrides.
   // Shape only: ids that no longer exist are left for Store.fromOverrides to ignore.
   const emptyOverrides = () => ({ spice: DEFAULT_CONFIG.spice, complexity: {}, categories: {}, items: {}, custom: [], excludes: [], affinities: {}, combos: [] });
-  const ODDS = [['maxAttributes', 1, 8, 1], ['extraPickChance', 0, 1, 0.01], ['comboChance', 0, 1, 0.01], ['rareChance', 0, 1, 0.01], ['coherenceBoost', 1, 5, 0.5]];
+  const ODDS = [['maxAttributes', RANGES.maxAttributes], ['extraPickChance', RANGES.chance], ['comboChance', RANGES.chance], ['rareChance', RANGES.chance], ['coherenceBoost', RANGES.coherenceBoost]];
   function validateOverrides(raw) {
     const errs = [], o = emptyOverrides();
     if (!isPlainObject(raw)) return { overrides: o, errors: ['Saved settings were unreadable, defaults used'] };
     const obj = (v, where) => { if (v === undefined) return {}; if (isPlainObject(v)) return v; errs.push(`${where}: unreadable, dropped`); return {}; };
     const arr = (v, where) => { if (v === undefined) return []; if (Array.isArray(v)) return v; errs.push(`${where}: unreadable, dropped`); return []; };
-    const optNum = (v, lo, hi, step, where) => {
+    const optNum = (v, range, where) => {
       if (v === undefined) return undefined;
-      const n = clampNumber(v, lo, hi, step);
+      const n = clampTo(v, range);
       if (n === null) { errs.push(`${where}: not a number, dropped`); return undefined; }
-      if (n !== v) errs.push(`${where}: ${String(v).slice(0, 12)} adjusted to ${n}`);
+      if (n !== v) errs.push(`${where}: ${String(v).slice(0, LIMITS.snippet)} adjusted to ${n}`);
       return n;
     };
     const optInt = (v, where) => { if (v === undefined || (Number.isInteger(v) && v >= 0 && v <= LIMITS.items)) return v; errs.push(`${where}: not a whole number from 0 to ${LIMITS.items}, dropped`); return undefined; };
@@ -621,15 +662,15 @@ const Valid = (() => {
 
     if (raw.spice !== undefined) { if (SPICES.includes(raw.spice)) o.spice = raw.spice; else { o.spice = 'custom'; errs.push('Unknown spice, used custom'); } }
     const cx = obj(raw.complexity, 'Odds');
-    for (const [k, lo, hi, step] of ODDS) { const n = optNum(cx[k], lo, hi, step, `Odds ${k}`); if (n !== undefined) o.complexity[k] = n; }
+    for (const [k, range] of ODDS) { const n = optNum(cx[k], range, `Odds ${k}`); if (n !== undefined) o.complexity[k] = n; }
     const oc = {};
     for (const [k, v] of Object.entries(obj(cx.optionalCategoryChance, 'Category odds')).slice(0, LIMITS.cats)) {
       const id = keyId(k); if (!id) { errs.push('Category odds: dropped an unreadable entry'); continue; }
-      const n = optNum(v, 0, 1, 0.01, `Category ${id} chance`); if (n !== undefined) oc[id] = n;
+      const n = optNum(v, RANGES.chance, `Category ${id} chance`); if (n !== undefined) oc[id] = n;
     }
     if (Object.keys(oc).length) o.complexity.optionalCategoryChance = oc;
     byId(raw.categories, 'Category settings', LIMITS.cats, o.categories, (id, x) => set([['enabled', optBool(x.enabled, `Category ${id} enabled`)], ['min', optInt(x.min, `Category ${id} min`)], ['max', optInt(x.max, `Category ${id} max`)]]));
-    byId(raw.items, 'Item settings', LIMITS.cats * LIMITS.items, o.items, (id, x) => set([['enabled', optBool(x.enabled, `Item ${id} enabled`)], ['weight', optNum(x.weight, 0, 10, 0.5, `Item ${id} weight`)]]));
+    byId(raw.items, 'Item settings', LIMITS.cats * LIMITS.items, o.items, (id, x) => set([['enabled', optBool(x.enabled, `Item ${id} enabled`)], ['weight', optNum(x.weight, RANGES.weight, `Item ${id} weight`)]]));
     const seen = new Set();
     for (const r of arr(raw.custom, 'Your items').slice(0, LIMITS.cats * LIMITS.items)) {
       if (!isPlainObject(r) || !intId(r.cat) || !intId(r.id) || seen.has(r.id)) { errs.push('Your items: dropped an unreadable or repeated item'); continue; }
@@ -641,11 +682,11 @@ const Valid = (() => {
     let dropped = ex.length - o.excludes.length;
     for (const [k, v] of Object.entries(obj(raw.affinities, 'Your affinities')).slice(0, LIMITS.items)) {
       const id = keyId(k); if (!id || !Array.isArray(v)) { dropped++; continue; }
-      const ok = v.filter(x => intId(x) && x !== id).slice(0, 20); dropped += v.length - ok.length;
+      const ok = v.filter(x => intId(x) && x !== id).slice(0, LIMITS.affinityTargets); dropped += v.length - ok.length;
       if (ok.length) o.affinities[id] = ok;
     }
     const cb = arr(raw.combos, 'Your combos').slice(0, LIMITS.combos);
-    o.combos = cb.filter(x => isPlainObject(x) && intId(x.a) && intId(x.b) && x.a !== x.b).map(x => ({ a: x.a, b: x.b, weight: clampNumber(x.weight, 0, 10, 0.5) ?? 1 }));
+    o.combos = cb.filter(x => isPlainObject(x) && intId(x.a) && intId(x.b) && x.a !== x.b).map(x => ({ a: x.a, b: x.b, weight: clampTo(x.weight, RANGES.weight) ?? DEFAULT_COMBO_WEIGHT }));
     dropped += cb.length - o.combos.length;
     if (dropped) errs.push(`Dropped ${dropped} unreadable rule(s) for your items`);
     return { overrides: o, errors: errs };
@@ -653,7 +694,7 @@ const Valid = (() => {
 
   function validatePick(p) {
     if (!isPlainObject(p)) return null;
-    const cat = intId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, 120);
+    const cat = intId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, LIMITS.pickText);
     if (!cat || !name || !text) return null;
     const out = { cat };
     if (intId(p.item)) out.item = p.item;   // missing only in history migrated from schema v1
@@ -672,7 +713,7 @@ const Valid = (() => {
       for (const [k, v] of Object.entries(e.picks).slice(0, LIMITS.cats)) {
         const cat = keyId(k);
         if (!cat || !Array.isArray(v)) { bad = true; continue; }
-        const ps = v.slice(0, 10).map(validatePick).filter(p => p && p.cat === cat);
+        const ps = v.slice(0, LIMITS.picksPerCat).map(validatePick).filter(p => p && p.cat === cat);
         if (ps.length !== v.length) bad = true;
         if (ps.length) picks[cat] = ps;
       }
@@ -683,10 +724,10 @@ const Valid = (() => {
   }
   function validateLocks(raw, config, current) {
     if (!Array.isArray(raw)) return [];
-    return raw.slice(0, 30).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
+    return raw.slice(0, LIMITS.locks).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
       && (!current || (current.picks[l.cat] || []).some(p => p.item === l.item))).map(l => ({ cat: l.cat, item: l.item }));
   }
-  return { validateConfig, validateOverrides, emptyOverrides, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject, nextItemId };
+  return { validateConfig, validateOverrides, emptyOverrides, validateHistory, validateLocks, clampNumber, clampTo, cleanString, isPlainObject, nextItemId };
 })();
 
 // ===== 6. STORAGE =====
@@ -814,7 +855,7 @@ const Store = (() => {
       if (v === 2) full = parsed.config;
       else if (v === 1) full = migrate(1, parsed.config);
       else if (v === undefined && Array.isArray(parsed.categories)) full = migrate(0, parsed);
-      else return { note: `Saved settings came from an unknown version (${String(v).slice(0, 8)})` };
+      else return { note: `Saved settings came from an unknown version (${String(v).slice(0, LIMITS.snippet)})` };
       const vc = Valid.validateConfig(full); errs.push(...vc.errors);
       ov = toOverrides(vc.config, d);
     }
@@ -827,7 +868,7 @@ const Store = (() => {
     if (raw === null) r = { config: d, errors: [], warnings: Valid.validateConfig(d).warnings };
     else { try { r = fromStored(JSON.parse(raw), d); } catch { r = { note: 'Saved settings were not valid JSON' }; } }
     if (!r.note) return r;
-    set(K.backup, raw.slice(0, 200000));
+    set(K.backup, raw.slice(0, LIMITS.backupChars));
     return { config: d, errors: [r.note + '. Defaults restored; the old copy was kept as a backup.'], warnings: Valid.validateConfig(d).warnings };
   }
   function saveConfig(cfg) {
@@ -868,6 +909,7 @@ function setState(patch, opts = {}) {
 // ===== 8. RENDER =====
 // Reads state, writes the DOM. Text goes in through textContent only.
 const Render = (() => {
+  const MAX_NOTICES = 8;   // repair messages listed on the settings screen; the rest are summarised away
   const $ = id => document.getElementById(id);
   const el = (tag, attrs = {}, kids = []) => {
     const e = document.createElement(tag);
@@ -918,18 +960,19 @@ const Render = (() => {
     const cfg = state.config, cx = cfg.complexity;
     const n = $('notices'); n.replaceChildren();
     if (state.notices.length) n.append(el('div', { class: 'note' }, [el('strong', { text: 'Some saved settings were repaired' }),
-      el('ul', {}, state.notices.slice(0, 8).map(t => el('li', { text: t }))), el('button', { class: 'btn', 'data-act': 'dismiss', text: 'Dismiss' })]));
+      el('ul', {}, state.notices.slice(0, MAX_NOTICES).map(t => el('li', { text: t }))), el('button', { class: 'btn', 'data-act': 'dismiss', text: 'Dismiss' })]));
     for (const w of state.warnings) n.append(el('div', { class: 'note', text: w }));
     const sp = $('spice'); sp.replaceChildren();
-    for (const k of ['mild', 'medium', 'spicy']) sp.append(el('button', { class: 'btn', 'data-act': 'spice', 'data-v': k, 'aria-pressed': String(cfg.spice === k), text: k[0].toUpperCase() + k.slice(1) }));
+    for (const k of Object.keys(SPICE_PRESETS)) sp.append(el('button', { class: 'btn', 'data-act': 'spice', 'data-v': k, 'aria-pressed': String(cfg.spice === k), text: k[0].toUpperCase() + k.slice(1) }));
     if (cfg.spice === 'custom') sp.append(el('span', { class: 'muted', text: 'Custom odds (see Advanced)' }));
+    const { maxAttributes: MA, chance: CH, coherenceBoost: CB } = RANGES;
     const a = $('advFields'); a.replaceChildren(
-      field('cx-max', 'Max attributes', cx.maxAttributes, 1, 8, 1, 'maxAttributes'),
-      field('cx-extra', 'Extra pick chance', cx.extraPickChance, 0, 1, 0.05, 'extraPickChance'),
-      field('cx-combo', 'Sequence chance', cx.comboChance, 0, 1, 0.05, 'comboChance'),
-      field('cx-rare', 'Rare item chance', cx.rareChance, 0, 1, 0.05, 'rareChance'),
-      field('cx-boost', 'Coherence boost', cx.coherenceBoost, 1, 5, 0.5, 'coherenceBoost'),
-      ...cfg.categories.filter(c => c.min === 0).map(c => field('cx-opt-' + c.id, `${c.label} appears`, cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE, 0, 1, 0.05, 'opt:' + c.id)));
+      field('cx-max', 'Max attributes', cx.maxAttributes, MA.min, MA.max, MA.step, 'maxAttributes'),
+      field('cx-extra', 'Extra pick chance', cx.extraPickChance, CH.min, CH.max, CH.sliderStep, 'extraPickChance'),
+      field('cx-combo', 'Sequence chance', cx.comboChance, CH.min, CH.max, CH.sliderStep, 'comboChance'),
+      field('cx-rare', 'Rare item chance', cx.rareChance, CH.min, CH.max, CH.sliderStep, 'rareChance'),
+      field('cx-boost', 'Coherence boost', cx.coherenceBoost, CB.min, CB.max, CB.step, 'coherenceBoost'),
+      ...cfg.categories.filter(c => c.min === 0).map(c => field('cx-opt-' + c.id, `${c.label} appears`, cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE, CH.min, CH.max, CH.sliderStep, 'opt:' + c.id)));
     const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => Number(d.dataset.cat))); cats.replaceChildren();
     for (const c of cfg.categories) {
       const on = c.items.filter(i => i.enabled && i.weight > 0).length;
@@ -941,7 +984,7 @@ const Render = (() => {
         ...c.items.map((it, i) => el('div', { class: 'row' }, [
           el('input', { type: 'checkbox', id: `it-${c.id}-${i}`, checked: it.enabled, 'data-act': 'itemOn', 'data-cat': c.id, 'data-idx': i }),
           el('label', { class: 'nm', for: `it-${c.id}-${i}` }, [document.createTextNode(it.name + ' '), it.rare ? el('span', { class: 'rare', text: 'rare' }) : null]),
-          el('input', { type: 'range', id: `w-${c.id}-${i}`, min: 0, max: 10, step: 0.5, value: it.weight, 'aria-label': `${it.name} weight`, 'data-act': 'weight', 'data-cat': c.id, 'data-idx': i }),
+          el('input', { type: 'range', id: `w-${c.id}-${i}`, min: RANGES.weight.min, max: RANGES.weight.max, step: RANGES.weight.step, value: it.weight, 'aria-label': `${it.name} weight`, 'data-act': 'weight', 'data-cat': c.id, 'data-idx': i }),
           el('output', { id: `wo-${c.id}-${i}`, for: `w-${c.id}-${i}`, text: String(it.weight) }),
           it.custom ? el('button', { class: 'btn', 'data-act': 'del', 'data-cat': c.id, 'data-idx': i, 'aria-label': `Remove ${it.name}`, text: 'Remove' }) : null])),
         el('form', { class: 'row', 'data-act': 'add', 'data-cat': c.id }, [
@@ -1001,7 +1044,7 @@ const Events = (() => {
     const d = draft(), c = d.categories.find(x => x.id === cat);
     if (act === 'catOn' && c) { c.enabled = t.checked === true; return setState({ config: d }); }
     if (act === 'itemOn' && c?.items[idx]) { c.items[idx].enabled = t.checked === true; return setState({ config: d }); }
-    if (act === 'weight' && c?.items[idx]) { const v = readNum(t, 0, 10); if (v === null) { t.value = c.items[idx].weight; return; } c.items[idx].weight = Valid.clampNumber(v, 0, 10, 0.5); return setState({ config: d }, { settings: false }); }
+    if (act === 'weight' && c?.items[idx]) { const v = readNum(t, RANGES.weight.min, RANGES.weight.max); if (v === null) { t.value = c.items[idx].weight; return; } c.items[idx].weight = Valid.clampTo(v, RANGES.weight); return setState({ config: d }, { settings: false }); }
     if (act === 'pick' && c) {
       const v = readNum(t, 0, c.items.length, true), f = t.dataset.f, other = f === 'min' ? c.max : c.min;
       if (v === null) { showErr(t.id, `Enter a whole number from 0 to ${c.items.length}`); t.value = c[f]; return; }
@@ -1026,12 +1069,13 @@ const Events = (() => {
     if (!name) return showErr('add-' + cat, 'Type a name first');
     if (d.categories.some(x => x.items.some(it => it.name.toLowerCase() === name.toLowerCase()))) return showErr('add-' + cat, 'That name is already used');
     if (c.items.length >= LIMITS.items) return showErr('add-' + cat, `A category holds at most ${LIMITS.items} items`);
-    c.items.push({ id: Valid.nextItemId(d), name, weight: 3, enabled: true, custom: true });
+    c.items.push({ id: Valid.nextItemId(d), name, weight: DEFAULT_ITEM_WEIGHT, enabled: true, custom: true });
     setState({ config: d });
   }
+  const RESET_CONFIRM_MS = 4000;   // how long Reset stays armed for its confirming second tap
   let resetArmed = false;
   function onReset(e) {
-    if (!resetArmed) { resetArmed = true; e.target.textContent = 'Tap again to reset everything'; setTimeout(() => { resetArmed = false; e.target.textContent = 'Reset to defaults'; }, 4000); return; }
+    if (!resetArmed) { resetArmed = true; e.target.textContent = 'Tap again to reset everything'; setTimeout(() => { resetArmed = false; e.target.textContent = 'Reset to defaults'; }, RESET_CONFIRM_MS); return; }
     resetArmed = false; e.target.textContent = 'Reset to defaults'; Store.reset();
     setState({ config: Valid.validateConfig(DEFAULT_CONFIG).config, locks: [], notices: [] });
   }
@@ -1126,7 +1170,7 @@ function runSelfTest(n = 10000) {
     const again = Valid.validateConfig(r.config);
     ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
     try { for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
-    ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= 0 && i.weight <= 10)), `${k}: out-of-range values survived`);
+    ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= RANGES.weight.min && i.weight <= RANGES.weight.max)), `${k}: out-of-range values survived`);
     const ids = r.config.categories.flatMap(c => c.items.map(i => i.id));
     ok(ids.every(i => Number.isInteger(i) && i > 0) && new Set(ids).size === ids.length, `${k}: item ids not unique positive integers`);
   }

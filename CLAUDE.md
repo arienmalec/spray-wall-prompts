@@ -17,7 +17,7 @@ A single-page app that rolls random set prompts for a spray wall or training boa
 
 The script is wrapped in one `{ ... }` block and split into 11 numbered sections, each opened by a `// ===== N. NAME =====` banner. Each section is an IIFE namespace that uses only what earlier sections expose. Keep that ordering and the boundaries below.
 
-1. **CONFIG**: data only. It holds `DEFAULT_CONFIG` (categories, items, weights, pick ranges, `excludes`, `affinities`, `combos`, `complexity`), `SPICE_PRESETS`, `LIMITS`, the category id map `CAT` and `CUSTOM_ID_START`. Vocabulary changes go here.
+1. **CONFIG**: data only. It holds `DEFAULT_CONFIG` (categories, items, weights, pick ranges, `excludes`, `affinities`, `combos`, `complexity`), `SPICE_PRESETS`, `LIMITS` (size caps), `RANGES` (min/max/step of every user-editable number, shared by Valid and the settings UI), the `DEFAULT_*` fallback values, the category id map `CAT` and `CUSTOM_ID_START`. Vocabulary changes go here.
 2. **Rand**: weighted sampling, plus a seeded RNG for tests.
 3. **Gen**: the pure function `generate(config, {locks, prev}, rng)` and `rerollOne`. It has no DOM access.
 4. **Fmt**: pure; turns a prompt into sentence segments and chips.
