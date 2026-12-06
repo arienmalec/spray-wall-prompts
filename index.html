@@ -164,8 +164,54 @@ output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weigh
 // Default item ids are grouped by category (1xx holds, 2xx qualities, ...); custom items get ids from CUSTOM_ID_START.
 // Saved settings hold only what the user changed (see Store), so any edit here reaches people with saved
 // settings, except for values they changed themselves. To delete an item or category, move its id to RETIRED_IDS.
-// Item fields: id, name (shown on chips), weight 0–10, enabled, rare, say (sentence text),
-// one/many (hold phrasing), hold (move takes a target hold), foot (foot-only hold), kind (static|dynamic|footwork).
+
+/**
+ * Shared shapes, for JSDoc. A validated Config always has every field; Valid repairs anything else.
+ * @typedef {() => number} Rng  returns a float in [0, 1): Math.random, or Rand.seeded(seed) in tests
+ * @typedef {object} Item
+ * @property {number} id       permanent; below CUSTOM_ID_START for defaults
+ * @property {string} name     shown on chips
+ * @property {number} weight   RANGES.weight; 0 means never picked
+ * @property {boolean} enabled
+ * @property {boolean} [rare]  eligible only on rolls where rareChance succeeds
+ * @property {string} [say]    sentence text, if not the lower-cased name
+ * @property {string} [one]    hold phrasing as a target ("a crimp")
+ * @property {string} [many]   hold phrasing as a pick ("crimps")
+ * @property {boolean} [hold]  a move that takes a target hold
+ * @property {boolean} [foot]  a foot-only hold, never a target
+ * @property {'static'|'dynamic'|'footwork'} [kind]  a combo's two moves are of different kinds
+ * @property {boolean} [custom]  added by the user; the only items the UI can remove
+ * @typedef {object} Category
+ * @property {number} id
+ * @property {string} label
+ * @property {'holds'|'qualities'|'moves'|'scale'|'line'|'twist'|'extra'} role  drives sentence structure
+ * @property {number} min    required picks; 0 makes the category optional
+ * @property {number} max
+ * @property {boolean} enabled
+ * @property {boolean} free  doesn't count toward complexity.maxAttributes
+ * @property {Item[]} items
+ * @typedef {object} Config
+ * @property {string} spice  a SPICE_PRESETS key, or 'custom'
+ * @property {Category[]} categories  in order: earlier categories get first claim on maxAttributes
+ * @property {{maxAttributes: number, extraPickChance: number, comboChance: number, rareChance: number,
+ *   coherenceBoost: number, optionalCategoryChance: Object<number, number>}} complexity
+ * @property {[number, number][]} excludes  pairs of item ids never rolled together
+ * @property {Object<number, number[]>} affinities  item id -> ids whose weight it boosts
+ * @property {{a: number, b: number, weight: number}[]} combos  curated "A, then B" move pairs
+ * @typedef {object} Pick  one rolled item. Ids are what matter; name, text and target are a snapshot so the
+ *   pick still renders if the item is later removed (Gen.livePick refreshes them).
+ * @property {number} cat
+ * @property {number} [item]   missing only in history migrated from schema v1
+ * @property {string} name
+ * @property {string} text
+ * @property {string} [target]      a move's target hold, phrased ("a crimp")
+ * @property {number} [targetItem]
+ * @typedef {object} Prompt
+ * @property {Object<number, Pick[]>} picks  by category id
+ * @property {boolean} combo  the two moves read as "A, then B"
+ * @property {number} at      Date.now() when rolled
+ * @typedef {object} Overrides  saved settings: only what the user changed (schema v3); see Valid.validateOverrides
+ */
 const SCHEMA_VERSION = 3;
 const CUSTOM_ID_START = 10000;
 // Ids removed from DEFAULT_CONFIG. Move an id here when you delete its item or category, and never use it again:
@@ -312,6 +358,7 @@ const Rand = (() => {
   // algorithm's published constants; changing any of them changes every seeded sequence the self-test sees.
   const WEYL_INCREMENT = 0x6D2B79F5;
   const TWO_POW_32 = 2 ** 32;   // maps a uint32 into [0, 1)
+  /** @returns {Rng} a generator whose sequence depends only on `seed` */
   const seeded = seed => () => {
     seed |= 0;
     seed = seed + WEYL_INCREMENT | 0;
@@ -319,8 +366,14 @@ const Rand = (() => {
     t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
     return ((t ^ t >>> 14) >>> 0) / TWO_POW_32;
   };
+  /** A whole number from min to max inclusive. Draws once. */
   const randInt = (min, max, rng = Math.random) => min + Math.floor(rng() * (max - min + 1));
-  // items: [{ w, ... }]. Returns index, or -1 if nothing has positive weight.
+  /**
+   * Index of a weighted random choice. Weights of 0 or less are never chosen.
+   * Draws once, or not at all when nothing has positive weight.
+   * @param {{w: number}[]} items
+   * @returns {number} the index, or -1 if nothing has positive weight
+   */
   const weightedIndex = (items, rng = Math.random) => {
     const total = items.reduce((s, x) => s + (x.w > 0 ? x.w : 0), 0);
     if (total <= 0) return -1;
@@ -328,19 +381,13 @@ const Rand = (() => {
     for (let i = 0; i < items.length; i++) { if (items[i].w > 0) { r -= items[i].w; if (r < 0) return i; } }
     return items.length - 1;
   };
+  /** The weighted choice itself (see weightedIndex), or null if nothing has positive weight. */
   const weightedPick = (items, rng) => { const i = weightedIndex(items, rng); return i < 0 ? null : items[i]; };
-  const sampleWithoutReplacement = (items, n, rng) => {
-    const pool = items.slice(), out = [];
-    while (out.length < n) { const i = weightedIndex(pool, rng); if (i < 0) break; out.push(pool.splice(i, 1)[0]); }
-    return out;
-  };
-  return { seeded, randInt, weightedIndex, weightedPick, sampleWithoutReplacement };
+  return { seeded, randInt, weightedIndex, weightedPick };
 })();
 
 // ===== 3. GENERATOR =====
-// Pure. generate(config, { locks, prev }, rng) -> prompt { picks: { catId: [pick] }, combo, at }
-// pick = { cat, item, name, text, target?, targetItem? }. Ids are what matter; name/text/target are a
-// snapshot so the pick still renders if the item is later removed. livePick refreshes them from the config.
+// Pure: rolls prompts (generate) and single picks (rerollOne) from a validated Config. No DOM, no storage.
 const Gen = (() => {
   // Cap on an item's combined affinity multiplier (coherenceBoost per related item already chosen),
   // so a heavily linked item can't crowd out everything else.
@@ -350,22 +397,48 @@ const Gen = (() => {
   const CURATED_COMBO_CHANCE = 0.5;
   const lower = s => s.toLowerCase();
   const art = s => (/^[aeiou]/i.test(s) ? 'an ' : 'a ');
+  /** Singular phrasing of a hold, as a target: "a crimp", or the item's `one`. */
   const holdOne = it => it.one || art(it.name) + lower(it.name);
+  /** Plural phrasing of a hold, as a pick: "crimps", or the item's `many`. */
   const holdMany = it => it.many || lower(it.name) + 's';
+  /** The text an item contributes to the sentence, which depends on its category's role. */
   const textFor = (cat, it) => cat.role === 'holds' ? holdMany(it) : (it.say || lower(it.name));
+  /** Whether an item can be rolled at all: enabled, with weight above 0. */
   const usable = it => it.enabled && it.weight > 0;
+  /**
+   * Find an item by id in any category.
+   * @returns {{cat: Category, it: Item} | null}
+   */
   const findItem = (config, id) => { for (const c of config.categories) { const it = c.items.find(x => x.id === id); if (it) return { cat: c, it }; } return null; };
+  /** Whether an exclude rule forbids item `id` alongside the ids already chosen. */
   const excluded = (config, id, chosen) => config.excludes.some(([a, b]) => (a === id && chosen.has(b)) || (b === id && chosen.has(a)));
+  /**
+   * Weight multiplier for item `id` from affinities with the ids already chosen: coherenceBoost per related
+   * chosen item, in either direction, capped at MAX_AFFINITY_MULTIPLIER.
+   */
   const boostOf = (config, id, chosen) => {
     let m = 1; const f = config.complexity.coherenceBoost;
     for (const c of chosen) { if ((config.affinities[c] || []).includes(id) || (config.affinities[id] || []).includes(c)) m *= f; }
     return Math.min(m, MAX_AFFINITY_MULTIPLIER);
   };
   const isRequired = c => c.enabled && c.min > 0;
+  /**
+   * Weighted pick among `items`, each weight boosted by its affinities with `chosen`.
+   * Draws once from rng when anything has positive weight.
+   * @returns {Item | null}
+   */
+  const weightedItem = (config, items, chosen, rng) => Rand.weightedPick(items.map(x => ({ ...x, w: x.weight * boostOf(config, x.id, chosen) })), rng);
 
+  /** A fresh pick record for item `it` of category `cat`; see Pick for why it snapshots name and text. */
   function makePick(cat, it) { return { cat: cat.id, item: it.id, name: it.name, text: textFor(cat, it) }; }
 
-  // The pick with its name, text and target taken from the current config, where its ids still exist.
+  /**
+   * The pick with its name, text and target re-read from the current config, wherever its ids still exist.
+   * This is how rewording an item also rewords history. Picks whose item is gone keep their snapshot.
+   * @param {Config} config
+   * @param {Pick} p
+   * @returns {Pick} a copy, or `p` itself when its item no longer exists
+   */
   function livePick(config, p) {
     const f = p.item ? findItem(config, p.item) : null;
     if (!f) return p;
@@ -375,14 +448,19 @@ const Gen = (() => {
     return out;
   }
 
-  // Final pass of generate and rerollOne: give each move with `hold: true` a target hold ("pogo to a crimp").
-  // Mutates picks in place, setting p.target (phrasing from holdOne) and p.targetItem (the hold's id).
-  // - A pick that already has a target keeps it: locked picks in generate, and untouched picks in rerollOne
-  //   (which first clears the targets that pointed at a hold it replaced).
-  // - Otherwise the target is one of this prompt's rolled holds, chosen uniformly (two moves may share it).
-  //   If no hold was rolled, it is a weighted pick from all usable holds of the first enabled holds category.
-  // - Foot-only holds (`foot: true`) are never targets. With no usable hold, the move gets no target.
-  // - Moves without `hold` (or no longer in the config) have any stale target removed.
+  /**
+   * Final pass of generate and rerollOne: give each move with `hold: true` a target hold ("pogo to a crimp").
+   * Mutates picks in place, setting p.target (phrasing from holdOne) and p.targetItem (the hold's id).
+   * - A pick that already has a target keeps it: locked picks in generate, and untouched picks in rerollOne
+   *   (which first clears the targets that pointed at a hold it replaced).
+   * - Otherwise the target is one of this prompt's rolled holds, chosen uniformly (two moves may share it).
+   *   If no hold was rolled, it is a weighted pick from all usable holds of the first enabled holds category.
+   * - Foot-only holds (`foot: true`) are never targets. With no usable hold, the move gets no target.
+   * - Moves without `hold` (or no longer in the config) have any stale target removed.
+   * @param {Config} config
+   * @param {Object<number, Pick[]>} picks  picks by category id; mutated
+   * @param {Rng} rng
+   */
   function resolveTargets(config, picks, rng) {
     const holdCat = config.categories.find(c => c.role === 'holds' && c.enabled);
     const holdItems = holdCat ? holdCat.items.filter(x => usable(x) && !x.foot) : [];
@@ -399,6 +477,11 @@ const Gen = (() => {
     }
   }
 
+  /**
+   * A weighted pick from the curated combos whose two moves are usable, in the same enabled category, and
+   * not excluded by what is already chosen.
+   * @returns {{a: number, b: number, cat: Category, A: Item, B: Item} | null}
+   */
   function curatedCombo(config, chosen, rng) {
     const ok = config.combos.map(cb => {
       const A = findItem(config, cb.a), B = findItem(config, cb.b);
@@ -408,14 +491,24 @@ const Gen = (() => {
     return Rand.weightedPick(ok, rng);
   }
 
-  function generate(config, opts = {}, rng = Math.random) {
-    const cx = config.complexity, locks = opts.locks || [], prev = opts.prev;
-    const rareOn = rng() < cx.rareChance;
-    let combo = rng() < cx.comboChance;
-    const picks = {}, chosen = new Set();
-    let total = 0;
-    const cats = config.categories.filter(c => c.enabled);
-    // Locked picks first, so excludes and affinities account for them.
+  /**
+   * State shared by the steps of one roll. Only generate creates one.
+   * @typedef {object} RollContext
+   * @property {Config} config
+   * @property {Rng} rng
+   * @property {boolean} rareOn   whether rare items are eligible on this roll
+   * @property {boolean} combo    whether this roll is still a two-move sequence
+   * @property {Set<number>} chosen  item ids picked so far (excludes and affinities look at these)
+   * @property {number} total    picks so far that count toward maxAttributes
+   */
+
+  /**
+   * Locked picks that still exist and are enabled, grouped by category id. A lock keeps the previous
+   * prompt's pick record (target included) when there is one. Adds their ids to `chosen`, so excludes and
+   * affinities account for them before anything else is picked.
+   * @returns {Object<number, Pick[]>}
+   */
+  function collectLocked(cats, locks, prev, chosen) {
     const lockedBy = {};
     for (const l of locks) {
       const c = cats.find(x => x.id === l.cat); const it = c && c.items.find(x => x.id === l.item);
@@ -424,63 +517,132 @@ const Gen = (() => {
       (lockedBy[c.id] = lockedBy[c.id] || []).push(old ? { ...old } : makePick(c, it));
       chosen.add(it.id);
     }
-    cats.forEach((c, ci) => {
-      const locked = lockedBy[c.id] || [];
-      const pool = () => c.items.filter(it => usable(it) && (!it.rare || rareOn) && !chosen.has(it.id) && !excluded(config, it.id, chosen));
-      let count;
-      if (c.min > 0) count = c.min;
-      else count = (locked.length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
-      if (count > 0) while (count < c.max && rng() < cx.extraPickChance) count++;
-      const wantsCombo = combo && c.role === 'moves' && c.max >= 2;
-      if (wantsCombo) count = Math.max(count, 2);
-      if (!c.free) {
-        const reserved = cats.slice(ci + 1).filter(x => isRequired(x) && !x.free).reduce((s, x) => s + x.min, 0);
-        const room = Math.max(c.min, cx.maxAttributes - total - reserved);
-        count = Math.min(count, room);
-      }
-      count = Math.max(count, locked.length);
-      let out = locked.slice();
-      if (wantsCombo && out.length === 0 && count >= 2 && rng() < CURATED_COMBO_CHANCE) {
-        const cb = curatedCombo(config, chosen, rng);
-        if (cb && cb.cat === c) { out = [makePick(c, cb.A), makePick(c, cb.B)]; chosen.add(cb.a); chosen.add(cb.b); }
-      }
-      while (out.length < count) {
-        let p = pool();
-        // Combo: second move contrasts with the first (static / dynamic / footwork).
-        if (wantsCombo && out.length === 1) {
-          const k = c.items.find(x => x.id === out[0].item)?.kind;
-          const diff = p.filter(x => x.kind !== k); if (diff.length) p = diff;
-        }
-        const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.id, chosen) })), rng);
-        if (!it) break;
-        out.push(makePick(c, it)); chosen.add(it.id);
-      }
-      if (wantsCombo && out.length < 2) combo = false;
-      if (out.length) { picks[c.id] = out; if (!c.free) total += out.length; }
-    });
-    if (!cats.some(c => c.role === 'moves' && (picks[c.id] || []).length >= 2)) combo = false;
-    resolveTargets(config, picks, rng);
-    return { picks, combo, at: Date.now() };
+    return lockedBy;
   }
 
-  // Replace one pick in a category with a fresh weighted pick. Returns null if nothing else fits.
-  // Replacing a hold re-targets the moves that targeted it, except locked ones, which keep their whole record.
+  /**
+   * How many picks category `c` gets on this roll. A required category takes `min`; an optional one appears
+   * with its optionalCategoryChance (always, if it has a lock). Each further pick happens with
+   * extraPickChance, up to `max`. A combo needs at least 2 moves. The total is capped by maxAttributes,
+   * holding back room for the required categories still to come (`later`). Never fewer than the locks.
+   * Draws from rng: the optional chance (unless locked), then one draw per extra-pick attempt.
+   * @param {RollContext} ctx
+   * @param {Category} c
+   * @param {Pick[]} locked   this category's locked picks
+   * @param {boolean} wantsCombo
+   * @param {Category[]} later  enabled categories after this one
+   * @returns {number}
+   */
+  function pickCount(ctx, c, locked, wantsCombo, later) {
+    const cx = ctx.config.complexity, rng = ctx.rng;
+    let count;
+    if (c.min > 0) count = c.min;
+    else count = (locked.length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
+    if (count > 0) while (count < c.max && rng() < cx.extraPickChance) count++;
+    if (wantsCombo) count = Math.max(count, 2);
+    if (!c.free) {
+      const reserved = later.filter(x => isRequired(x) && !x.free).reduce((s, x) => s + x.min, 0);
+      const room = Math.max(c.min, cx.maxAttributes - ctx.total - reserved);
+      count = Math.min(count, room);
+    }
+    return Math.max(count, locked.length);
+  }
+
+  /** Items of `c` that may be picked now: usable, rare only on a rare roll, not chosen, not excluded. */
+  function candidates(ctx, c) {
+    return c.items.filter(it => usable(it) && (!it.rare || ctx.rareOn) && !ctx.chosen.has(it.id) && !excluded(ctx.config, it.id, ctx.chosen));
+  }
+
+  /**
+   * Category `c`'s picks: its locked picks, then weighted picks up to `count`. A combo category with no locks
+   * may take a curated combo (CURATED_COMBO_CHANCE); otherwise a combo's second move is of a different kind
+   * from the first when one is available. Stops early if nothing else can be picked.
+   * Adds every new id to ctx.chosen.
+   * @param {RollContext} ctx
+   * @returns {Pick[]}
+   */
+  function fillCategory(ctx, c, count, locked, wantsCombo) {
+    const { config, rng, chosen } = ctx;
+    let out = locked.slice();
+    if (wantsCombo && out.length === 0 && count >= 2 && rng() < CURATED_COMBO_CHANCE) {
+      const cb = curatedCombo(config, chosen, rng);
+      if (cb && cb.cat === c) { out = [makePick(c, cb.A), makePick(c, cb.B)]; chosen.add(cb.a); chosen.add(cb.b); }
+    }
+    while (out.length < count) {
+      let p = candidates(ctx, c);
+      if (wantsCombo && out.length === 1) {
+        const k = c.items.find(x => x.id === out[0].item)?.kind;
+        const diff = p.filter(x => x.kind !== k); if (diff.length) p = diff;
+      }
+      const it = weightedItem(config, p, chosen, rng);
+      if (!it) break;
+      out.push(makePick(c, it)); chosen.add(it.id);
+    }
+    return out;
+  }
+
+  /**
+   * Roll one prompt. Pure apart from stamping `at` with Date.now(); every random draw comes from `rng`.
+   * Categories are filled in config order, which matters for the maxAttributes budget. The draw order is part
+   * of the contract: changing it changes every seeded sequence (see "Deterministic tests" in CLAUDE.md).
+   * @param {Config} config  a validated config
+   * @param {{locks?: {cat: number, item: number}[], prev?: Prompt}} [opts]  locks to keep, and the prompt
+   *   they come from (whose pick records, targets included, they keep)
+   * @param {Rng} [rng]
+   * @returns {Prompt}
+   */
+  function generate(config, opts = {}, rng = Math.random) {
+    const cats = config.categories.filter(c => c.enabled);
+    /** @type {RollContext} */
+    const ctx = { config, rng, rareOn: false, combo: false, chosen: new Set(), total: 0 };
+    ctx.rareOn = rng() < config.complexity.rareChance;
+    ctx.combo = rng() < config.complexity.comboChance;
+    const lockedBy = collectLocked(cats, opts.locks || [], opts.prev, ctx.chosen);
+    const picks = {};
+    cats.forEach((c, ci) => {
+      const locked = lockedBy[c.id] || [];
+      const wantsCombo = ctx.combo && c.role === 'moves' && c.max >= 2;
+      const count = pickCount(ctx, c, locked, wantsCombo, cats.slice(ci + 1));
+      const out = fillCategory(ctx, c, count, locked, wantsCombo);
+      if (wantsCombo && out.length < 2) ctx.combo = false;
+      if (out.length) { picks[c.id] = out; if (!c.free) ctx.total += out.length; }
+    });
+    if (!cats.some(c => c.role === 'moves' && (picks[c.id] || []).length >= 2)) ctx.combo = false;
+    resolveTargets(config, picks, rng);
+    return { picks, combo: ctx.combo, at: Date.now() };
+  }
+
+  /** Remove the target from every unlocked move that targets hold `holdId`, so resolveTargets picks again. */
+  function clearTargetsOn(picks, holdId, locks) {
+    const locked = (cat, item) => locks.some(l => l.cat === cat && l.item === item);
+    for (const ps of Object.values(picks)) for (const m of ps) {
+      if (m.targetItem === holdId && !locked(m.cat, m.item)) { delete m.target; delete m.targetItem; }
+    }
+  }
+
+  /**
+   * Replace pick `idx` of category `catId` with a fresh weighted pick that isn't already in the prompt.
+   * Replacing a hold re-targets the moves that targeted it, except locked ones, which keep their whole record.
+   * Doesn't mutate `prompt`.
+   * @param {Config} config
+   * @param {Prompt} prompt
+   * @param {number} catId
+   * @param {number} idx
+   * @param {{cat: number, item: number}[]} [locks]
+   * @param {Rng} [rng]
+   * @returns {Prompt | null} the new prompt, or null if nothing else fits
+   */
   function rerollOne(config, prompt, catId, idx, locks = [], rng = Math.random) {
     const c = config.categories.find(x => x.id === catId); if (!c) return null;
     const chosen = new Set(Object.values(prompt.picks).flat().map(p => p.item));
     const cur = prompt.picks[catId]?.[idx]; if (!cur) return null;
     chosen.delete(cur.item);
     const p = c.items.filter(it => usable(it) && it.id !== cur.item && !chosen.has(it.id) && !excluded(config, it.id, chosen));
-    const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.id, chosen) })), rng);
+    const it = weightedItem(config, p, chosen, rng);
     if (!it) return null;
     const next = JSON.parse(JSON.stringify(prompt));
     next.picks[catId][idx] = makePick(c, it);
-    if (c.role === 'holds') {
-      const locked = (cat, item) => locks.some(l => l.cat === cat && l.item === item);
-      for (const ps of Object.values(next.picks)) for (const m of ps) {
-        if (m.targetItem === cur.item && !locked(m.cat, m.item)) { delete m.target; delete m.targetItem; }
-      }
-    }
+    if (c.role === 'holds') clearTargetsOn(next.picks, cur.item, locks);
     resolveTargets(config, next.picks, rng);
     return next;
   }
@@ -490,20 +652,34 @@ const Gen = (() => {
 // ===== 4. FORMATTER =====
 // Pure. Prompt -> sentence segments [{ t, k? }] and chip data. Picks are shown with their current text (Gen.livePick).
 const Fmt = (() => {
+  /** "a, b and c" */
   const join = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  /** A move's sentence text, with its target hold: "a pogo to a crimp". */
   const moveText = p => p.target ? `${p.text} to ${p.target}` : p.text;
-  // [[catId, category or null, livePicks]] in config order, then categories the config no longer has.
+  /**
+   * The prompt's picks grouped by category, in config order, then any categories the config no longer has.
+   * Picks are refreshed from the config (Gen.livePick).
+   * @returns {[number, Category | null, Pick[]][]}
+   */
   function groups(config, prompt) {
     const known = config.categories.filter(c => prompt.picks[c.id]?.length).map(c => [c.id, c]);
     const gone = Object.keys(prompt.picks).map(Number).filter(id => !config.categories.some(c => c.id === id) && prompt.picks[id].length).map(id => [id, null]);
     return [...known, ...gone].map(([id, c]) => [id, c, prompt.picks[id].map(p => Gen.livePick(config, p))]);
   }
+  /** Live picks grouped by their category's role; picks from removed categories count as 'extra'. */
   function byRole(config, prompt) {
     const r = {};
     for (const [, c, ps] of groups(config, prompt)) { const k = c ? c.role : 'extra'; (r[k] = r[k] || []).push(...ps); }
     return r;
   }
+  /**
+   * The prompt as a sentence: "Set a <line> climb on <holds> that tests <qualities>, with <moves>." followed by
+   * extra sentences for scale, twist and anything else. Segments carry a role key `k` so Render can colour them.
+   * @param {Config} config
+   * @param {Prompt} prompt
+   * @returns {{seg: {t: string, k?: string}[], extra: {t: string, k: string}[]}}
+   */
   function toSentence(config, prompt) {
     const r = byRole(config, prompt), seg = [], add = (t, k) => seg.push(k ? { t, k } : { t });
     const list = (ps, k, f = p => p.text, sep) => ps.forEach((p, i) => {
@@ -523,7 +699,13 @@ const Fmt = (() => {
     if (r.extra) extra.push({ k: 'extra', t: 'Also: ' + join(r.extra.map(p => p.text)) + '.' });
     return { seg, extra: extra.map(e => ({ ...e, t: cap(e.t) })) };
   }
+  /** The sentence as plain text, as used in history. */
   const toText = (config, prompt) => { const s = toSentence(config, prompt); return [s.seg.map(x => x.t).join(''), ...s.extra.map(e => e.t)].join(' '); };
+  /**
+   * One chip per pick, for the main screen and the tweak sheet.
+   * @param {{cat: number, item: number}[]} [locks]  marks the chips that are locked
+   * @returns {{cat: number, idx: number, role: string, catLabel: string, label: string, locked: boolean}[]}
+   */
   function toChips(config, prompt, locks = []) {
     const out = [];
     for (const [id, c, ps] of groups(config, prompt)) {
@@ -539,17 +721,27 @@ const Fmt = (() => {
 // ===== 5. VALIDATION =====
 // Pure. Repairs rather than rejects; every repair is reported in errors[].
 const Valid = (() => {
+  /** A plain `{}` object: not null, an array, or a class instance. */
   const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
-  // toFixed(4) drops float noise from rounding to a step (0.07 / 0.01 * 0.01 is 0.07000000000000001).
+  /**
+   * Clamp a number to [lo, hi] and round it to a multiple of `step`.
+   * toFixed(4) drops float noise from rounding to a step (0.07 / 0.01 * 0.01 is 0.07000000000000001).
+   * @returns {number | null} null when `v` isn't a finite number
+   */
   const clampNumber = (v, lo, hi, step) => { if (typeof v !== 'number' || !Number.isFinite(v)) return null; let n = Math.min(hi, Math.max(lo, v)); if (step) n = Math.round(n / step) * step; return +n.toFixed(4); };
+  /** clampNumber with a RANGES entry. */
   const clampTo = (v, range) => clampNumber(v, range.min, range.max, range.step);
+  /** Text with control characters removed, trimmed and cut to `max` characters; '' for a non-string. */
   const cleanString = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max) : '';
   const SPICES = [...Object.keys(SPICE_PRESETS), 'custom'];
   const MAX_ID = 999999999;   // nine digits: keyId's pattern below must accept exactly 1..MAX_ID
   const intId = v => Number.isInteger(v) && v > 0 && v <= MAX_ID ? v : 0;     // ids in values
   const keyId = k => /^[1-9]\d{0,8}$/.test(k) ? Number(k) : 0;                 // ids as object keys
+  /** The id a new custom item gets: one above the highest id in use, and never below CUSTOM_ID_START. */
   const nextItemId = config => Math.max(CUSTOM_ID_START - 1, ...config.categories.flatMap(c => c.items.map(it => it.id || 0))) + 1;
+  /** A boolean field: missing takes `def`; the wrong type takes `def` and is reported. */
   const bool = (v, def, errs, where) => { if (v === undefined) return def; if (typeof v === 'boolean') return v; errs.push(`${where}: not true/false, used ${def}`); return def; };
+  /** A number field: missing takes `def`; not a number takes `def`; out of range or off-step is clamped. All but missing are reported. */
   const num = (v, range, def, errs, where) => {
     if (v === undefined) return def;
     const n = clampTo(v, range);
@@ -558,7 +750,13 @@ const Valid = (() => {
     return n;
   };
 
-  // id 0 means "needs one"; validateConfig assigns it once every valid id is known.
+  /**
+   * Repair one item, or drop it (null) if it isn't an object or has no name.
+   * An item without a valid id gets id 0, meaning "needs one": validateCategories assigns it once every valid
+   * id is known.
+   * @param {string} where  prefix for error messages
+   * @returns {Item | null}
+   */
   function validateItem(raw, where, errs) {
     if (!isPlainObject(raw)) { errs.push(`${where}: dropped an item that was not an object`); return null; }
     const name = cleanString(raw.name, LIMITS.name);
@@ -572,6 +770,13 @@ const Valid = (() => {
     return it;
   }
 
+  /**
+   * Repair one category, or drop it (null) if it isn't an object or its id is missing or already used.
+   * @param {number} i  its position, for error messages
+   * @param {Set<number>} seenIds  category ids used so far; updated
+   * @param {Set<number>} seenItems  item ids used so far, across categories; updated
+   * @returns {Category | null}
+   */
   function validateCategory(raw, i, errs, seenIds, seenItems) {
     if (!isPlainObject(raw)) { errs.push(`Category ${i + 1}: dropped, not an object`); return null; }
     const id = intId(raw.id);
@@ -579,7 +784,18 @@ const Valid = (() => {
     seenIds.add(id);
     const label = cleanString(raw.label, LIMITS.name) || `Category ${id}`;
     const role = ROLES.includes(raw.role) ? raw.role : (errs.push(`${label}: unknown role, used extra`), 'extra');
-    let items = Array.isArray(raw.items) ? raw.items : (errs.push(`${label}: items missing`), []);
+    const items = validateItems(raw.items, label, errs, seenItems);
+    const { min, max } = validatePickRange(raw, label, items.length, errs);
+    return { id, label, role, min, max, enabled: bool(raw.enabled, true, errs, `${label} enabled`), free: bool(raw.free, false, errs, `${label} free`), items };
+  }
+
+  /**
+   * A category's items: at most LIMITS.items, each repaired, and none reusing an id seen in any category so far.
+   * @param {Set<number>} seenItems  item ids used so far, across categories; updated
+   * @returns {Item[]}
+   */
+  function validateItems(raw, label, errs, seenItems) {
+    let items = Array.isArray(raw) ? raw : (errs.push(`${label}: items missing`), []);
     if (items.length > LIMITS.items) { errs.push(`${label}: kept the first ${LIMITS.items} items`); items = items.slice(0, LIMITS.items); }
     const clean = [];
     items.forEach(r => {
@@ -588,33 +804,52 @@ const Valid = (() => {
       if (it.id) seenItems.add(it.id);
       clean.push(it);
     });
-    const n = clean.length;
+    return clean;
+  }
+
+  /**
+   * A category's min and max picks: whole numbers (defaults 0 and 1), swapped if min is above max, and
+   * limited to 0..n, the number of items.
+   * @returns {{min: number, max: number}}
+   */
+  function validatePickRange(raw, label, n, errs) {
     let min = Number.isInteger(raw.min) ? raw.min : (raw.min !== undefined && errs.push(`${label}: min not a whole number`), 0);
     let max = Number.isInteger(raw.max) ? raw.max : (raw.max !== undefined && errs.push(`${label}: max not a whole number`), 1);
     if (min > max) { [min, max] = [max, min]; errs.push(`${label}: min was above max, swapped`); }
     const cmin = Math.max(0, Math.min(min, n)), cmax = Math.max(0, Math.min(max, n));
     if (cmin !== min || cmax !== max) errs.push(`${label}: picks limited to 0–${n}`);
-    return { id, label, role, min: cmin, max: Math.max(cmin, cmax), enabled: bool(raw.enabled, true, errs, `${label} enabled`), free: bool(raw.free, false, errs, `${label} free`), items: clean };
+    return { min: cmin, max: Math.max(cmin, cmax) };
   }
 
-  function validateConfig(raw) {
-    const errs = [], warnings = [];
-    if (!isPlainObject(raw)) return { config: validateConfig(DEFAULT_CONFIG).config, errors: ['Settings were unreadable, defaults restored'], warnings };
-    let cats = Array.isArray(raw.categories) ? raw.categories : [];
+  /**
+   * Validate the categories, then give each item that has no id the next free one from CUSTOM_ID_START.
+   * Ids are assigned only once every valid id is known, so a new id can't collide with a later one.
+   * @param {*} raw  the stored `categories` value
+   * @param {string[]} errs  repairs are appended here
+   * @returns {Category[]}
+   */
+  function validateCategories(raw, errs) {
+    let cats = Array.isArray(raw) ? raw : [];
     if (cats.length > LIMITS.cats) { errs.push(`Kept the first ${LIMITS.cats} categories`); cats = cats.slice(0, LIMITS.cats); }
     const seenIds = new Set(), seenItems = new Set();
     const categories = cats.map((c, i) => validateCategory(c, i, errs, seenIds, seenItems)).filter(Boolean);
-    if (!categories.length) { errs.push('No usable categories, defaults restored'); return { config: validateConfig(DEFAULT_CONFIG).config, errors: errs, warnings }; }
     let next = Math.max(CUSTOM_ID_START - 1, ...seenItems) + 1;
     for (const c of categories) for (const it of c.items) if (!it.id) { it.id = next++; errs.push(`${c.label} › ${it.name}: had no id, gave it ${it.id}`); }
-    const ids = new Set(categories.flatMap(c => c.items.map(it => it.id)));
-    const moveIds = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.id)));
-    const rc = isPlainObject(raw.complexity) ? raw.complexity : (errs.push('Odds missing, defaults used'), {});
+    return categories;
+  }
+
+  /**
+   * Validate the odds: each is clamped to its RANGES entry, and a missing one takes DEFAULT_CONFIG's value.
+   * Category chances are kept only for categories that exist.
+   * @returns {Config['complexity']}
+   */
+  function validateComplexity(raw, categories, errs) {
+    const rc = isPlainObject(raw) ? raw : (errs.push('Odds missing, defaults used'), {});
     const dc = DEFAULT_CONFIG.complexity;
     const oc = isPlainObject(rc.optionalCategoryChance) ? rc.optionalCategoryChance : {};
     const optionalCategoryChance = {};
     for (const c of categories) { if (oc[c.id] !== undefined) optionalCategoryChance[c.id] = num(oc[c.id], RANGES.chance, DEFAULT_OPTIONAL_CHANCE, errs, `${c.label} chance`); }
-    const complexity = {
+    return {
       maxAttributes: num(rc.maxAttributes, RANGES.maxAttributes, dc.maxAttributes, errs, 'Max attributes'),
       extraPickChance: num(rc.extraPickChance, RANGES.chance, dc.extraPickChance, errs, 'Extra pick chance'),
       comboChance: num(rc.comboChance, RANGES.chance, dc.comboChance, errs, 'Combo chance'),
@@ -622,9 +857,19 @@ const Valid = (() => {
       coherenceBoost: num(rc.coherenceBoost, RANGES.coherenceBoost, dc.coherenceBoost, errs, 'Coherence boost'),
       optionalCategoryChance
     };
-    const spice = SPICES.includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
+  }
+
+  /**
+   * Validate the rules, dropping any that name items the categories don't have: excludes (pairs of different
+   * items), affinities (capped at LIMITS.affinityTargets per item) and combos (two different moves).
+   * @param {*} raw  the whole stored config
+   * @returns {{excludes: Config['excludes'], affinities: Config['affinities'], combos: Config['combos']}}
+   */
+  function validateRules(raw, categories, errs) {
+    const ids = new Set(categories.flatMap(c => c.items.map(it => it.id)));
+    const moveIds = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.id)));
     const pair = (a, b) => ids.has(intId(a)) && ids.has(intId(b)) && a !== b;
-    let ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
+    const ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
     const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1])).map(e => [e[0], e[1]]);
     if (excludes.length !== ex.length) errs.push(`Dropped ${ex.length - excludes.length} exclude rule(s) naming missing items`);
     const affinities = {}; let dropped = 0;
@@ -640,8 +885,17 @@ const Valid = (() => {
     const combos = cb.filter(x => isPlainObject(x) && moveIds.has(intId(x.a)) && moveIds.has(intId(x.b)) && x.a !== x.b)
       .map(x => ({ a: x.a, b: x.b, weight: clampTo(x.weight, RANGES.weight) ?? DEFAULT_COMBO_WEIGHT }));
     if (combos.length !== cb.length) errs.push(`Dropped ${cb.length - combos.length} combo(s) naming missing moves`);
-    // Weight 0 means "never": a category with nothing pickable is skipped, never repaired, so say so.
-    // Rare items don't count for required categories (most rolls can't use them) but do for optional ones.
+    return { excludes, affinities, combos };
+  }
+
+  /**
+   * Warnings about a valid config that will behave surprisingly. Weight 0 means "never": a category with
+   * nothing pickable is skipped, not repaired, so say so. Rare items don't count for required categories (most
+   * rolls can't use them) but do for optional ones.
+   * @returns {string[]}
+   */
+  function configWarnings(categories, complexity) {
+    const warnings = [];
     for (const c of categories) {
       if (!c.enabled) continue;
       const chance = complexity.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE;
@@ -650,16 +904,42 @@ const Valid = (() => {
       else if (c.min === 0 && chance > 0 && !c.items.some(it => it.enabled && it.weight > 0))
         warnings.push(`${c.label} is set to appear ${Math.round(chance * 100)}% of the time but has no enabled item with weight above 0, so it never will.`);
     }
-    return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings };
+    return warnings;
   }
 
-  // Saved settings (schema v3) hold only what the user changed from the defaults; see Store.toOverrides.
-  // Shape only: ids that no longer exist are left for Store.fromOverrides to ignore.
+  /**
+   * Repair any value into a complete, valid Config. Never throws. Unknown keys are dropped, every repair is
+   * reported in `errors`, and the result re-validates with no errors (idempotent: Store.saveConfig relies on it).
+   * With no usable category at all, the defaults are returned.
+   * @param {*} raw
+   * @returns {{config: Config, errors: string[], warnings: string[]}}
+   */
+  function validateConfig(raw) {
+    const errs = [];
+    if (!isPlainObject(raw)) return { config: validateConfig(DEFAULT_CONFIG).config, errors: ['Settings were unreadable, defaults restored'], warnings: [] };
+    const categories = validateCategories(raw.categories, errs);
+    if (!categories.length) { errs.push('No usable categories, defaults restored'); return { config: validateConfig(DEFAULT_CONFIG).config, errors: errs, warnings: [] }; }
+    const complexity = validateComplexity(raw.complexity, categories, errs);
+    const spice = SPICES.includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
+    const { excludes, affinities, combos } = validateRules(raw, categories, errs);
+    return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings: configWarnings(categories, complexity) };
+  }
+
+  /**
+   * Overrides with nothing changed. Saved settings (schema v3) hold only what the user changed from the
+   * defaults; see Store.toOverrides. Validation checks shape only: ids that no longer exist are left for
+   * Store.fromOverrides to ignore.
+   * @returns {Overrides}
+   */
   const emptyOverrides = () => ({ spice: DEFAULT_CONFIG.spice, complexity: {}, categories: {}, items: {}, custom: [], excludes: [], affinities: {}, combos: [] });
+  // The odds a user can override, with their ranges.
   const ODDS = [['maxAttributes', RANGES.maxAttributes], ['extraPickChance', RANGES.chance], ['comboChance', RANGES.chance], ['rareChance', RANGES.chance], ['coherenceBoost', RANGES.coherenceBoost]];
-  function validateOverrides(raw) {
-    const errs = [], o = emptyOverrides();
-    if (!isPlainObject(raw)) return { overrides: o, errors: ['Saved settings were unreadable, defaults used'] };
+  /**
+   * Readers for optional override fields. Each returns undefined for a missing or unusable value, and reports
+   * an unusable one in `errs`. Unlike validateConfig's readers they never substitute a default: an override
+   * that isn't there simply leaves the default in force.
+   */
+  function overrideReaders(errs) {
     const obj = (v, where) => { if (v === undefined) return {}; if (isPlainObject(v)) return v; errs.push(`${where}: unreadable, dropped`); return {}; };
     const arr = (v, where) => { if (v === undefined) return []; if (Array.isArray(v)) return v; errs.push(`${where}: unreadable, dropped`); return []; };
     const optNum = (v, range, where) => {
@@ -671,8 +951,9 @@ const Valid = (() => {
     };
     const optInt = (v, where) => { if (v === undefined || (Number.isInteger(v) && v >= 0 && v <= LIMITS.items)) return v; errs.push(`${where}: not a whole number from 0 to ${LIMITS.items}, dropped`); return undefined; };
     const optBool = (v, where) => { if (v === undefined || typeof v === 'boolean') return v; errs.push(`${where}: not true/false, dropped`); return undefined; };
+    /** An object of the fields whose value isn't undefined. */
     const set = (fields) => { const e = {}; for (const [k, v] of fields) if (v !== undefined) e[k] = v; return e; };
-    // Entries keyed by id; bad keys and non-object values are dropped.
+    /** Read entries keyed by id into `into[id]`, via fn(id, value). Bad keys and non-object values are dropped. */
     const byId = (v, where, max, into, fn) => {
       for (const [k, x] of Object.entries(obj(v, where)).slice(0, max)) {
         const id = keyId(k);
@@ -680,39 +961,78 @@ const Valid = (() => {
         const e = fn(id, x); if (Object.keys(e).length) into[id] = e;
       }
     };
+    return { errs, obj, arr, optNum, optInt, optBool, set, byId };
+  }
 
-    if (raw.spice !== undefined) { if (SPICES.includes(raw.spice)) o.spice = raw.spice; else { o.spice = 'custom'; errs.push('Unknown spice, used custom'); } }
-    const cx = obj(raw.complexity, 'Odds');
-    for (const [k, range] of ODDS) { const n = optNum(cx[k], range, `Odds ${k}`); if (n !== undefined) o.complexity[k] = n; }
+  /** Read the changed odds, including per-category chances, into `o.complexity`. */
+  function overrideOdds(raw, o, r) {
+    const cx = r.obj(raw.complexity, 'Odds');
+    for (const [k, range] of ODDS) { const n = r.optNum(cx[k], range, `Odds ${k}`); if (n !== undefined) o.complexity[k] = n; }
     const oc = {};
-    for (const [k, v] of Object.entries(obj(cx.optionalCategoryChance, 'Category odds')).slice(0, LIMITS.cats)) {
-      const id = keyId(k); if (!id) { errs.push('Category odds: dropped an unreadable entry'); continue; }
-      const n = optNum(v, RANGES.chance, `Category ${id} chance`); if (n !== undefined) oc[id] = n;
+    for (const [k, v] of Object.entries(r.obj(cx.optionalCategoryChance, 'Category odds')).slice(0, LIMITS.cats)) {
+      const id = keyId(k); if (!id) { r.errs.push('Category odds: dropped an unreadable entry'); continue; }
+      const n = r.optNum(v, RANGES.chance, `Category ${id} chance`); if (n !== undefined) oc[id] = n;
     }
     if (Object.keys(oc).length) o.complexity.optionalCategoryChance = oc;
-    byId(raw.categories, 'Category settings', LIMITS.cats, o.categories, (id, x) => set([['enabled', optBool(x.enabled, `Category ${id} enabled`)], ['min', optInt(x.min, `Category ${id} min`)], ['max', optInt(x.max, `Category ${id} max`)]]));
-    byId(raw.items, 'Item settings', LIMITS.cats * LIMITS.items, o.items, (id, x) => set([['enabled', optBool(x.enabled, `Item ${id} enabled`)], ['weight', optNum(x.weight, RANGES.weight, `Item ${id} weight`)]]));
+  }
+
+  /** Read the changed `enabled`/`min`/`max` per category and `enabled`/`weight` per default item. */
+  function overrideSettings(raw, o, r) {
+    r.byId(raw.categories, 'Category settings', LIMITS.cats, o.categories, (id, x) => r.set([['enabled', r.optBool(x.enabled, `Category ${id} enabled`)], ['min', r.optInt(x.min, `Category ${id} min`)], ['max', r.optInt(x.max, `Category ${id} max`)]]));
+    r.byId(raw.items, 'Item settings', LIMITS.cats * LIMITS.items, o.items, (id, x) => r.set([['enabled', r.optBool(x.enabled, `Item ${id} enabled`)], ['weight', r.optNum(x.weight, RANGES.weight, `Item ${id} weight`)]]));
+  }
+
+  /** Read the user's own items. Each needs a category id and its own id; a repeated id is dropped. */
+  function overrideCustomItems(raw, o, r) {
     const seen = new Set();
-    for (const r of arr(raw.custom, 'Your items').slice(0, LIMITS.cats * LIMITS.items)) {
-      if (!isPlainObject(r) || !intId(r.cat) || !intId(r.id) || seen.has(r.id)) { errs.push('Your items: dropped an unreadable or repeated item'); continue; }
-      const it = validateItem(r, 'Your items', errs); if (!it) continue;
-      seen.add(it.id); o.custom.push({ cat: r.cat, ...it, custom: true });
+    for (const x of r.arr(raw.custom, 'Your items').slice(0, LIMITS.cats * LIMITS.items)) {
+      if (!isPlainObject(x) || !intId(x.cat) || !intId(x.id) || seen.has(x.id)) { r.errs.push('Your items: dropped an unreadable or repeated item'); continue; }
+      const it = validateItem(x, 'Your items', r.errs); if (!it) continue;
+      seen.add(it.id); o.custom.push({ cat: x.cat, ...it, custom: true });
     }
-    const ex = arr(raw.excludes, 'Your exclude rules').slice(0, LIMITS.excludes);
+  }
+
+  /**
+   * Read the rules that mention the user's items. Only their shape is checked here; whether the ids exist is
+   * left to validateConfig once the overrides are applied to the defaults.
+   */
+  function overrideRules(raw, o, r) {
+    const ex = r.arr(raw.excludes, 'Your exclude rules').slice(0, LIMITS.excludes);
     o.excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && intId(e[0]) && intId(e[1]) && e[0] !== e[1]).map(e => [e[0], e[1]]);
     let dropped = ex.length - o.excludes.length;
-    for (const [k, v] of Object.entries(obj(raw.affinities, 'Your affinities')).slice(0, LIMITS.items)) {
+    for (const [k, v] of Object.entries(r.obj(raw.affinities, 'Your affinities')).slice(0, LIMITS.items)) {
       const id = keyId(k); if (!id || !Array.isArray(v)) { dropped++; continue; }
       const ok = v.filter(x => intId(x) && x !== id).slice(0, LIMITS.affinityTargets); dropped += v.length - ok.length;
       if (ok.length) o.affinities[id] = ok;
     }
-    const cb = arr(raw.combos, 'Your combos').slice(0, LIMITS.combos);
+    const cb = r.arr(raw.combos, 'Your combos').slice(0, LIMITS.combos);
     o.combos = cb.filter(x => isPlainObject(x) && intId(x.a) && intId(x.b) && x.a !== x.b).map(x => ({ a: x.a, b: x.b, weight: clampTo(x.weight, RANGES.weight) ?? DEFAULT_COMBO_WEIGHT }));
     dropped += cb.length - o.combos.length;
-    if (dropped) errs.push(`Dropped ${dropped} unreadable rule(s) for your items`);
+    if (dropped) r.errs.push(`Dropped ${dropped} unreadable rule(s) for your items`);
+  }
+
+  /**
+   * Repair stored overrides (schema v3) into a valid Overrides. Same rules as validateConfig: never throws,
+   * drops unknown keys, reports every repair, idempotent.
+   * @param {*} raw
+   * @returns {{overrides: Overrides, errors: string[]}}
+   */
+  function validateOverrides(raw) {
+    const errs = [], o = emptyOverrides();
+    if (!isPlainObject(raw)) return { overrides: o, errors: ['Saved settings were unreadable, defaults used'] };
+    const r = overrideReaders(errs);
+    if (raw.spice !== undefined) { if (SPICES.includes(raw.spice)) o.spice = raw.spice; else { o.spice = 'custom'; errs.push('Unknown spice, used custom'); } }
+    overrideOdds(raw, o, r);
+    overrideSettings(raw, o, r);
+    overrideCustomItems(raw, o, r);
+    overrideRules(raw, o, r);
     return { overrides: o, errors: errs };
   }
 
+  /**
+   * Repair one stored pick, or drop it (null) if it has no category, name or text.
+   * @returns {Pick | null}
+   */
   function validatePick(p) {
     if (!isPlainObject(p)) return null;
     const cat = intId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, LIMITS.pickText);
@@ -723,6 +1043,11 @@ const Valid = (() => {
     const t = cleanString(p.target, LIMITS.name); if (t) { out.target = t; if (intId(p.targetItem)) out.targetItem = p.targetItem; }
     return out;
   }
+  /**
+   * Repair stored history: at most LIMITS.history entries, each with valid picks (at most LIMITS.picksPerCat per
+   * category). Damaged entries are repaired or dropped and reported; entries left with no picks are dropped.
+   * @returns {{history: Prompt[], errors: string[]}}
+   */
   function validateHistory(raw) {
     const errs = [];
     if (raw === undefined) return { history: [], errors: errs };
@@ -743,6 +1068,11 @@ const Valid = (() => {
     }
     return { history, errors: errs };
   }
+  /**
+   * Locks that still make sense: the item exists in that category and, when `current` is given, is in it.
+   * @param {Prompt} [current]  the prompt on screen
+   * @returns {{cat: number, item: number}[]}
+   */
   function validateLocks(raw, config, current) {
     if (!Array.isArray(raw)) return [];
     return raw.slice(0, LIMITS.locks).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
@@ -759,20 +1089,30 @@ const Store = (() => {
   // user's real data. Every access is guarded: storage can be missing, blocked or full.
   let storage = null;
   const store = () => storage || globalThis.localStorage;
+  /**
+   * Use `s` instead of localStorage, or localStorage again with null. For the self-test only.
+   * @returns {Storage | null} the storage in use before, to restore in a `finally`
+   */
   const useStorage = s => { const prev = storage; storage = s; return prev; };
+  /** The stored text under key `k`, or null if missing or storage is unavailable. */
   const get = k => { try { return store().getItem(k); } catch { return null; } };
+  /** Store text under key `k`. @returns {boolean} false if storage is full or blocked */
   const set = (k, v) => { try { store().setItem(k, v); return true; } catch { return false; } };
   const isObj = Valid.isPlainObject;
+  /** The id for a schema v0/v1 text category id ('holds' -> 1), or 0 if unknown. */
   const oldCatId = k => Object.hasOwn(CAT, k) ? CAT[k] : 0;
-  // Schema v0 (bare config) and v1 used text category ids and referred to items by name.
-  // Default items are matched to their ids by today's names; a default item since renamed loses the user's weight.
-  // Custom items and categories get fresh ids. Anything else is left for validation to repair or drop.
-  function fromNames(cfg) {
-    if (!isObj(cfg) || !Array.isArray(cfg.categories)) return cfg;
+  /**
+   * Give a schema v0/v1 config's categories and items integer ids. Default items are matched by today's
+   * names; one that no longer exists is dropped. Custom items and unknown categories get fresh ids from
+   * CUSTOM_ID_START.
+   * @returns {{categories: *[], catIds: Map<string, number>, itemIds: Map<string, number>}} the categories,
+   *   and maps from old category id and item name to new id
+   */
+  function renumberCategories(oldCategories) {
     const defIds = new Map(DEFAULT_CONFIG.categories.flatMap(c => c.items.map(it => [it.name.toLowerCase(), it.id])));
     const catIds = new Map(), itemIds = new Map();
     let next = CUSTOM_ID_START;
-    const categories = cfg.categories.map(c => {
+    const categories = oldCategories.map(c => {
       if (!isObj(c)) return c;
       const id = oldCatId(c.id) || next++; catIds.set(c.id, id);
       const items = (Array.isArray(c.items) ? c.items : []).flatMap(it => {
@@ -783,8 +1123,15 @@ const Store = (() => {
       });
       return { ...c, id, items };
     });
+    return { categories, catIds, itemIds };
+  }
+
+  /**
+   * Rewrite a v0/v1 config's name-based rules and category chances to use ids. A name with no id becomes null,
+   * which validation then drops. Mutates `out`.
+   */
+  function remapRules(cfg, out, catIds, itemIds) {
     const ref = n => itemIds.get(n) ?? null;
-    const out = { ...cfg, categories };
     if (Array.isArray(cfg.excludes)) out.excludes = cfg.excludes.map(e => Array.isArray(e) ? e.map(ref) : e);
     if (isObj(cfg.affinities)) out.affinities = Object.fromEntries(Object.entries(cfg.affinities).filter(([k]) => itemIds.has(k))
       .map(([k, v]) => [ref(k), Array.isArray(v) ? v.map(ref).filter(Boolean) : v]));
@@ -792,10 +1139,28 @@ const Store = (() => {
     if (isObj(cfg.complexity) && isObj(cfg.complexity.optionalCategoryChance))
       out.complexity = { ...cfg.complexity, optionalCategoryChance: Object.fromEntries(Object.entries(cfg.complexity.optionalCategoryChance)
         .filter(([k]) => catIds.has(k)).map(([k, v]) => [catIds.get(k), v])) };
+  }
+
+  /**
+   * Convert a schema v0 (bare config) or v1 config, which used text category ids and referred to items by
+   * name, to integer ids. A default item renamed since then loses the user's weight. Anything else odd is left
+   * for validation to repair or drop.
+   * @returns {*} an unvalidated config
+   */
+  function fromNames(cfg) {
+    if (!isObj(cfg) || !Array.isArray(cfg.categories)) return cfg;
+    const { categories, catIds, itemIds } = renumberCategories(cfg.categories);
+    const out = { ...cfg, categories };
+    remapRules(cfg, out, catIds, itemIds);
     return out;
   }
+  /** A config stored under schema `version` (0 or 1), converted to integer ids. */
   const migrate = (version, cfg) => version < 2 ? fromNames(cfg) : cfg;
-  // History saved before schema v2: text category keys, picks without item ids. Locks are dropped instead.
+  /**
+   * Convert history saved before state v2 (text category keys, picks without item ids): picks are matched to
+   * items by today's names. Locks aren't converted; they are dropped. The result still goes through
+   * Valid.validateHistory.
+   */
   function historyFromNames(raw, config) {
     if (!Array.isArray(raw)) return raw;
     const byName = new Map(config.categories.flatMap(c => c.items.map(it => [it.name.toLowerCase(), it.id])));
@@ -815,16 +1180,20 @@ const Store = (() => {
   // preset is chosen. A value set back to its default is not saved, so it follows later changes to the code too.
   let DEF = null;
   const clone = x => JSON.parse(JSON.stringify(x));
+  /** A fresh copy of the validated DEFAULT_CONFIG (validated once, then cached). */
   const defaults = () => clone(DEF || (DEF = Valid.validateConfig(DEFAULT_CONFIG).config));
   const ODDS = Object.keys(DEFAULT_CONFIG.complexity).filter(k => k !== 'optionalCategoryChance');
+  /**
+   * The odds a config gets without overrides: the defaults' odds, replaced by the preset's when `spice` names
+   * one. Overrides are measured against these.
+   */
   function expectedOdds(d, spice, presets) {
     const cx = clone(d.complexity), pr = Object.hasOwn(presets, spice) ? presets[spice] : null;
     if (pr) { const { optionalCategoryChance: po, ...rest } = pr; Object.assign(cx, rest); Object.assign(cx.optionalCategoryChance, po); }
     return cx;
   }
-  function toOverrides(cfg, d = defaults(), presets = SPICE_PRESETS) {
-    const o = Valid.emptyOverrides(), ex = expectedOdds(d, cfg.spice, presets);
-    o.spice = cfg.spice;
+  /** Into `o.complexity`: the odds that differ from what the defaults and chosen preset give (`ex`). */
+  function oddsOverrides(cfg, ex, o) {
     for (const k of ODDS) if (cfg.complexity[k] !== ex[k]) o.complexity[k] = cfg.complexity[k];
     const oc = {};
     for (const c of cfg.categories) {
@@ -832,6 +1201,13 @@ const Store = (() => {
       if (v !== (ex.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) oc[c.id] = v;
     }
     if (Object.keys(oc).length) o.complexity.optionalCategoryChance = oc;
+  }
+
+  /**
+   * Into `o`: category `enabled`/`min`/`max` and item `enabled`/`weight` that differ from the defaults `d`, and
+   * every custom item in full, with its category id.
+   */
+  function settingOverrides(cfg, d, o) {
     const defCats = new Map(d.categories.map(c => [c.id, c])), defItems = new Map(d.categories.flatMap(c => c.items.map(it => [it.id, it])));
     const diff = (x, def, fields) => { const e = {}; for (const f of fields) if (x[f] !== def[f]) e[f] = x[f]; return Object.keys(e).length ? e : null; };
     for (const c of cfg.categories) {
@@ -843,14 +1219,44 @@ const Store = (() => {
         if (ie) o.items[it.id] = ie;
       }
     }
+  }
+
+  /**
+   * Into `o`: the rules that mention a custom item (already in `o.custom`). Rules between default items always
+   * come from the code. An affinity keyed by a default item keeps only its custom targets.
+   */
+  function customRuleOverrides(cfg, o) {
     const mine = new Set(o.custom.map(x => x.id)), has = id => mine.has(id);
     o.excludes = cfg.excludes.filter(e => e.some(has));
     o.combos = cfg.combos.filter(x => has(x.a) || has(x.b));
     for (const [k, v] of Object.entries(cfg.affinities)) { const keep = has(Number(k)) ? v : v.filter(has); if (keep.length) o.affinities[k] = keep; }
+  }
+
+  /**
+   * Reduce a full config to what the user changed from the defaults, for saving. A value equal to its
+   * default isn't kept, so it follows later code changes.
+   * @param {Config} cfg  validated
+   * @param {Config} [d]  the defaults; the self-test passes others to simulate code changes
+   * @param {object} [presets]  SPICE_PRESETS, likewise
+   * @returns {Overrides}
+   */
+  function toOverrides(cfg, d = defaults(), presets = SPICE_PRESETS) {
+    const o = Valid.emptyOverrides();
+    o.spice = cfg.spice;
+    oddsOverrides(cfg, expectedOdds(d, cfg.spice, presets), o);
+    settingOverrides(cfg, d, o);
+    customRuleOverrides(cfg, o);
     return o;
   }
-  // Takes validated overrides. Overrides naming ids the defaults no longer have are ignored; a custom item whose
-  // category is gone is dropped. The result still goes through Valid.validateConfig.
+  /**
+   * Rebuild a full config from the defaults plus validated overrides. Overrides naming ids the defaults no
+   * longer have are ignored; a custom item whose category is gone is dropped. The result still goes through
+   * Valid.validateConfig.
+   * @param {Overrides} o
+   * @param {Config} [d]  the defaults; the self-test passes others to simulate code changes
+   * @param {object} [presets]
+   * @returns {*} an unvalidated config
+   */
   function fromOverrides(o, d = defaults(), presets = SPICE_PRESETS) {
     const cfg = clone(d), { optionalCategoryChance: oc, ...odds } = o.complexity;
     cfg.spice = o.spice;
@@ -869,8 +1275,15 @@ const Store = (() => {
     for (const [k, v] of Object.entries(o.affinities)) cfg.affinities[k] = [...new Set([...(cfg.affinities[k] || []), ...v])];
     return cfg;
   }
-  // Parsed stored settings -> { config, errors, warnings }, or { note } when they can't be used at all.
-  // v0-v2 stored the full config: it is validated, then reduced to overrides like a fresh save.
+  /**
+   * Turn parsed stored settings of any schema version into a validated config. v0–v2 stored the full config:
+   * it is migrated, validated, then reduced to overrides like a fresh save, so every version takes the same
+   * final path.
+   * @param {*} parsed
+   * @param {Config} [d]  the defaults
+   * @returns {{config: Config, errors: string[], warnings: string[]} | {note: string}} a note when the settings
+   *   can't be used at all (wrong shape, unknown version, unreadable overrides): the caller keeps a backup
+   */
   function fromStored(parsed, d = defaults()) {
     if (!isObj(parsed)) return { note: 'Saved settings had the wrong shape' };
     const v = parsed.schemaVersion, errs = [];
@@ -888,6 +1301,11 @@ const Store = (() => {
     const vo = Valid.validateOverrides(ov), vc = Valid.validateConfig(fromOverrides(vo.overrides, d));
     return { config: vc.config, errors: [...errs, ...vo.errors, ...vc.errors], warnings: vc.warnings };
   }
+  /**
+   * Load the saved settings. Never throws: anything unusable falls back to the defaults, keeps the raw text
+   * under K.backup and reports why; smaller damage is repaired and reported.
+   * @returns {{config: Config, errors: string[], warnings: string[]}}
+   */
   function loadConfig() {
     const raw = get(K.config), d = defaults();
     let r;
@@ -901,6 +1319,10 @@ const Store = (() => {
     set(K.backup, raw.slice(0, LIMITS.backupChars));
     return { config: d, errors: [r.note + '. Defaults restored; the old copy was kept as a backup.'], warnings: Valid.validateConfig(d).warnings };
   }
+  /**
+   * Save a config as overrides. Refuses a config that needs repair, so a damaged shape is never written.
+   * @returns {boolean} false if refused, or if storage is full or blocked
+   */
   function saveConfig(cfg) {
     const v = Valid.validateConfig(cfg);
     if (v.errors.length) return false; // never write a shape that needed repair
@@ -908,8 +1330,13 @@ const Store = (() => {
   }
   // State (history, locks) has its own version: 2 since picks and locks use ids.
   const STATE_VERSION = 2;
-  // History and locks are cheap to lose, so damage clears them (with a notice) rather than keeping a backup.
-  // Old formats: no schemaVersion (v0) or 1 (v1), both name-based. Any other version is unknown.
+  /**
+   * Load history and locks. Never throws. They are cheap to lose, so damage clears them (with a notice) rather
+   * than keeping a backup. Old formats: no schemaVersion (v0) or 1 (v1), both name-based; their locks are
+   * dropped. Any other version is unknown and cleared.
+   * @param {Config} config  the loaded config, to match locks and old picks against
+   * @returns {{history: Prompt[], locks: {cat: number, item: number}[], errors: string[]}}
+   */
   function loadState(config) {
     const raw = get(K.state); if (raw === null) return { history: [], locks: [], errors: [] };
     const cleared = why => ({ history: [], locks: [], errors: [why] });
@@ -922,19 +1349,37 @@ const Store = (() => {
       return { history: h.history, locks: current ? Valid.validateLocks(r.locks, config, h.history[0]) : [], errors: h.errors };
     } catch { return cleared('History unreadable, cleared'); }
   }
+  /** Save history (newest first, at most LIMITS.history) and locks. @returns {boolean} false if storage failed */
   function saveState(history, locks) { return set(K.state, JSON.stringify({ schemaVersion: STATE_VERSION, history: history.slice(0, LIMITS.history), locks })); }
+  /** History with `p` added as the newest entry, trimmed to LIMITS.history. */
   const pushHistory = (history, p) => [p, ...history].slice(0, LIMITS.history);
+  /** Delete the saved settings (history and locks stay). */
   function reset() { try { store().removeItem(K.config); } catch {} }
   return { loadConfig, saveConfig, loadState, saveState, useStorage, pushHistory, toOverrides, fromOverrides, fromStored, migrate, historyFromNames, reset, K };
 })();
 
 // ===== 7. STATE =====
 // The only mutable app state. setState saves and re-renders.
+/**
+ * @type {{config: Config, current: Prompt | null, locks: {cat: number, item: number}[], history: Prompt[],
+ *   notices: string[], warnings: string[], view: 'main' | 'tweak' | 'settings'}}
+ *   history is newest first, and history[0] is the current prompt; notices are repairs made while loading;
+ *   warnings are about the current config (Valid.validateConfig) and failed saves.
+ */
 const state = { config: null, current: null, locks: [], history: [], notices: [], warnings: [], view: 'main' };
 // Storage full or blocked (e.g. private browsing). Shown with the other warnings on the settings screen;
 // warnings are recomputed on each settings change, so it goes away at the first change that saves.
 const SAVE_FAILED = 'Settings and history can’t be saved on this device (storage is full or blocked). Changes last until you close the page.';
+/** Add the save-failed warning, once. */
 const saveFailed = () => { if (!state.warnings.includes(SAVE_FAILED)) state.warnings = [...state.warnings, SAVE_FAILED]; };
+/**
+ * The only way to change state. A new config is validated (which also refreshes warnings and drops locks
+ * that no longer apply) and saved; history, locks and the current prompt are saved when they change.
+ * A failed save adds a warning. Then the page re-renders.
+ * @param {Partial<typeof state>} patch
+ * @param {{render?: boolean, animate?: boolean, settings?: boolean}} [opts]  render: false skips rendering;
+ *   animate drops the prompt card in; settings: false leaves the settings screen as it is
+ */
 function setState(patch, opts = {}) {
   Object.assign(state, patch);
   if ('config' in patch) {
@@ -952,15 +1397,29 @@ function setState(patch, opts = {}) {
 const Render = (() => {
   const MAX_NOTICES = 8;   // repair messages listed on the settings screen; the rest are summarised away
   const $ = id => document.getElementById(id);
+  /**
+   * Create an element. `text` sets textContent and `class` the class name; any other attribute is set unless
+   * false or null (true sets it empty). Null children are skipped. Data never goes through innerHTML.
+   * @param {string} tag
+   * @param {Object<string, *>} [attrs]
+   * @param {Node | Node[]} [kids]
+   * @returns {HTMLElement}
+   */
   const el = (tag, attrs = {}, kids = []) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) { if (k === 'text') e.textContent = v; else if (k === 'class') e.className = v; else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v); }
     for (const k of [].concat(kids)) if (k) e.append(k);
     return e;
   };
+  /** The padlock icon shown on locked chips. Its markup is a constant, so innerHTML is safe here. */
   const lockSvg = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-label', 'locked'); s.innerHTML = '<rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/>'; return s; };
+  /** Roles whose chip colour is light enough to need dark text. */
   const darkText = role => role === 'moves' || role === 'scale';
 
+  /**
+   * The main screen: the current prompt as a coloured sentence plus chips, or a hint when there's nothing to
+   * roll. `animate` replays the card's drop-in animation.
+   */
   function prompt(animate) {
     const say = $('say'), chips = $('chips'), p = state.current;
     say.replaceChildren(); chips.replaceChildren();
@@ -973,6 +1432,7 @@ const Render = (() => {
     if (animate) { const t = $('tag'); t.classList.remove('drop'); void t.offsetWidth; t.classList.add('drop'); }
   }
 
+  /** The tweak sheet: a row per pick with Lock and Re-roll, then earlier prompts to restore. */
   function tweak() {
     const rows = $('tweakRows'); rows.replaceChildren();
     if (state.current) for (const c of Fmt.toChips(state.config, state.current, state.locks)) {
@@ -991,21 +1451,31 @@ const Render = (() => {
     });
   }
 
+  /** A labelled number field for one of the odds; `path` is what changeActions.cx sets. */
   function field(id, label, value, min, max, step, path) {
     return el('div', { class: 'fld' }, [el('label', { for: id, text: label }),
       el('input', { type: 'number', id, value, min, max, step, inputmode: 'decimal', 'data-act': 'cx', 'data-path': path }),
       el('span', { class: 'err', id: id + '-err', role: 'alert' })]);
   }
 
-  function settings() {
-    const cfg = state.config, cx = cfg.complexity;
+  /** The repair notices (with a Dismiss button) and the warnings, at the top of the settings screen. */
+  function renderNotices() {
     const n = $('notices'); n.replaceChildren();
     if (state.notices.length) n.append(el('div', { class: 'note' }, [el('strong', { text: 'Some saved settings were repaired' }),
       el('ul', {}, state.notices.slice(0, MAX_NOTICES).map(t => el('li', { text: t }))), el('button', { class: 'btn', 'data-act': 'dismiss', text: 'Dismiss' })]));
     for (const w of state.warnings) n.append(el('div', { class: 'note', text: w }));
+  }
+
+  /** One button per spice preset, the current one pressed; a note when the odds are custom. */
+  function renderSpice(cfg) {
     const sp = $('spice'); sp.replaceChildren();
     for (const k of Object.keys(SPICE_PRESETS)) sp.append(el('button', { class: 'btn', 'data-act': 'spice', 'data-v': k, 'aria-pressed': String(cfg.spice === k), text: k[0].toUpperCase() + k.slice(1) }));
     if (cfg.spice === 'custom') sp.append(el('span', { class: 'muted', text: 'Custom odds (see Advanced)' }));
+  }
+
+  /** The Advanced odds fields, including how often each optional category appears. */
+  function renderOdds(cfg) {
+    const cx = cfg.complexity;
     const { maxAttributes: MA, chance: CH, coherenceBoost: CB } = RANGES;
     const a = $('advFields'); a.replaceChildren(
       field('cx-max', 'Max attributes', cx.maxAttributes, MA.min, MA.max, MA.step, 'maxAttributes'),
@@ -1014,28 +1484,55 @@ const Render = (() => {
       field('cx-rare', 'Rare item chance', cx.rareChance, CH.min, CH.max, CH.sliderStep, 'rareChance'),
       field('cx-boost', 'Coherence boost', cx.coherenceBoost, CB.min, CB.max, CB.step, 'coherenceBoost'),
       ...cfg.categories.filter(c => c.min === 0).map(c => field('cx-opt-' + c.id, `${c.label} appears`, cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE, CH.min, CH.max, CH.sliderStep, 'opt:' + c.id)));
-    const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => Number(d.dataset.cat))); cats.replaceChildren();
-    for (const c of cfg.categories) {
-      const on = c.items.filter(i => i.enabled && i.weight > 0).length;
-      const body = el('div', {}, [
-        el('div', { class: 'grid2' }, [
-          el('label', { class: 'ck' }, [el('input', { type: 'checkbox', id: `cat-on-${c.id}`, checked: c.enabled, 'data-act': 'catOn', 'data-cat': c.id }), document.createTextNode('Use this category')]),
-          el('div', { class: 'fld' }, [el('label', { for: `cat-min-${c.id}`, text: 'Min picks' }), el('input', { type: 'number', id: `cat-min-${c.id}`, value: c.min, min: 0, max: c.items.length, step: 1, 'data-act': 'pick', 'data-f': 'min', 'data-cat': c.id }), el('span', { class: 'err', id: `cat-min-${c.id}-err` })]),
-          el('div', { class: 'fld' }, [el('label', { for: `cat-max-${c.id}`, text: 'Max picks' }), el('input', { type: 'number', id: `cat-max-${c.id}`, value: c.max, min: 0, max: c.items.length, step: 1, 'data-act': 'pick', 'data-f': 'max', 'data-cat': c.id }), el('span', { class: 'err', id: `cat-max-${c.id}-err` })])]),
-        ...c.items.map((it, i) => el('div', { class: 'row' }, [
-          el('input', { type: 'checkbox', id: `it-${c.id}-${i}`, checked: it.enabled, 'data-act': 'itemOn', 'data-cat': c.id, 'data-idx': i }),
-          el('label', { class: 'nm', for: `it-${c.id}-${i}` }, [document.createTextNode(it.name + ' '), it.rare ? el('span', { class: 'rare', text: 'rare' }) : null]),
-          el('input', { type: 'range', id: `w-${c.id}-${i}`, min: RANGES.weight.min, max: RANGES.weight.max, step: RANGES.weight.step, value: it.weight, 'aria-label': `${it.name} weight`, 'data-act': 'weight', 'data-cat': c.id, 'data-idx': i }),
-          el('output', { id: `wo-${c.id}-${i}`, for: `w-${c.id}-${i}`, text: String(it.weight) }),
-          it.custom ? el('button', { class: 'btn', 'data-act': 'del', 'data-cat': c.id, 'data-idx': i, 'aria-label': `Remove ${it.name}`, text: 'Remove' }) : null])),
-        el('form', { class: 'row', 'data-act': 'add', 'data-cat': c.id }, [
-          el('input', { type: 'text', id: `add-${c.id}`, maxlength: LIMITS.name, placeholder: 'Add your own', 'aria-label': `New ${c.label} item` }),
-          el('button', { class: 'btn', type: 'submit', text: 'Add' }), el('span', { class: 'err', id: `add-${c.id}-err` })])]);
-      cats.append(el('details', { 'data-cat': c.id, open: open.has(c.id) }, [el('summary', { class: 'k-' + c.role }, [el('span', { class: 'dot' }), document.createTextNode(c.label), el('span', { class: 'muted', text: `${on} of ${c.items.length} on${c.enabled ? '' : ', off'}` })]), body]));
-    }
   }
 
+  /** A category's Min or Max picks field (`f` is 'min' or 'max'), limited to its number of items. */
+  function pickField(c, f, label) {
+    const id = `cat-${f}-${c.id}`;
+    return el('div', { class: 'fld' }, [el('label', { for: id, text: label }), el('input', { type: 'number', id, value: c[f], min: 0, max: c.items.length, step: 1, 'data-act': 'pick', 'data-f': f, 'data-cat': c.id }), el('span', { class: 'err', id: `${id}-err` })]);
+  }
+
+  /** Item `i` of category `c`: on/off, name (with a rare tag), weight slider, and Remove for custom items. */
+  function itemRow(c, it, i) {
+    return el('div', { class: 'row' }, [
+      el('input', { type: 'checkbox', id: `it-${c.id}-${i}`, checked: it.enabled, 'data-act': 'itemOn', 'data-cat': c.id, 'data-idx': i }),
+      el('label', { class: 'nm', for: `it-${c.id}-${i}` }, [document.createTextNode(it.name + ' '), it.rare ? el('span', { class: 'rare', text: 'rare' }) : null]),
+      el('input', { type: 'range', id: `w-${c.id}-${i}`, min: RANGES.weight.min, max: RANGES.weight.max, step: RANGES.weight.step, value: it.weight, 'aria-label': `${it.name} weight`, 'data-act': 'weight', 'data-cat': c.id, 'data-idx': i }),
+      el('output', { id: `wo-${c.id}-${i}`, for: `w-${c.id}-${i}`, text: String(it.weight) }),
+      it.custom ? el('button', { class: 'btn', 'data-act': 'del', 'data-cat': c.id, 'data-idx': i, 'aria-label': `Remove ${it.name}`, text: 'Remove' }) : null]);
+  }
+
+  /**
+   * A collapsible panel for category `c`: on/off, min/max picks, its items, and the Add form.
+   * @param {boolean} open  keep it expanded (it was open before this re-render)
+   */
+  function categoryPanel(c, open) {
+    const on = c.items.filter(i => i.enabled && i.weight > 0).length;
+    const body = el('div', {}, [
+      el('div', { class: 'grid2' }, [
+        el('label', { class: 'ck' }, [el('input', { type: 'checkbox', id: `cat-on-${c.id}`, checked: c.enabled, 'data-act': 'catOn', 'data-cat': c.id }), document.createTextNode('Use this category')]),
+        pickField(c, 'min', 'Min picks'),
+        pickField(c, 'max', 'Max picks')]),
+      ...c.items.map((it, i) => itemRow(c, it, i)),
+      el('form', { class: 'row', 'data-act': 'add', 'data-cat': c.id }, [
+        el('input', { type: 'text', id: `add-${c.id}`, maxlength: LIMITS.name, placeholder: 'Add your own', 'aria-label': `New ${c.label} item` }),
+        el('button', { class: 'btn', type: 'submit', text: 'Add' }), el('span', { class: 'err', id: `add-${c.id}-err` })])]);
+    return el('details', { 'data-cat': c.id, open }, [el('summary', { class: 'k-' + c.role }, [el('span', { class: 'dot' }), document.createTextNode(c.label), el('span', { class: 'muted', text: `${on} of ${c.items.length} on${c.enabled ? '' : ', off'}` })]), body]);
+  }
+
+  /** Re-render the whole settings screen from state, keeping open category panels open. */
+  function settings() {
+    const cfg = state.config;
+    renderNotices();
+    renderSpice(cfg);
+    renderOdds(cfg);
+    const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => Number(d.dataset.cat))); cats.replaceChildren();
+    for (const c of cfg.categories) cats.append(categoryPanel(c, open.has(c.id)));
+  }
+
+  /** Show the sheet for state.view and hide the other. */
   function views() { for (const v of ['tweak', 'settings']) $(v).hidden = state.view !== v; }
+  /** Render everything visible. Hidden sheets are rendered when they open. */
   function all(opts = {}) { prompt(opts.animate); views(); if (state.view === 'tweak') tweak(); if (state.view === 'settings' && opts.settings !== false) settings(); }
   return { all, prompt, tweak, settings };
 })();
@@ -1044,65 +1541,109 @@ const Render = (() => {
 // Validate input, then setState. Nothing else.
 const Events = (() => {
   const $ = id => document.getElementById(id);
+  /** A copy of the config to edit before passing it to setState. */
   const draft = () => JSON.parse(JSON.stringify(state.config));
+  /** Show `msg` under field `id` ('' clears it). */
   const showErr = (id, msg) => { const e = $(id + '-err'); if (e) e.textContent = msg; };
   let wake = null;
+  /** Ask the browser to keep the screen on while the app is used (where supported; failures are ignored). */
   const keepAwake = () => { try { if (!wake && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { wake = w; w.addEventListener('release', () => { wake = null; }); }).catch(() => {}); } catch {} };
 
+  /** Roll a new prompt, keeping locked picks, and add it to history. */
   function roll() {
     keepAwake();
     const p = Gen.generate(state.config, { locks: state.locks, prev: state.current });
     setState({ current: p, history: Store.pushHistory(state.history, p) }, { animate: true });
   }
+  /** The input's number if it is in [lo, hi] (and whole, if `intOnly`), else null. */
   function readNum(input, lo, hi, intOnly) {
     const v = Number(input.value);
     if (input.value.trim() === '' || !Number.isFinite(v) || v < lo || v > hi || (intOnly && !Number.isInteger(v))) return null;
     return v;
   }
+  /**
+   * Click handlers on the tweak and settings sheets, keyed by the button's `data-act`.
+   * Each gets the button and its `data-cat` and `data-idx` as numbers.
+   */
+  const clickActions = {
+    /** Lock or unlock a pick of the current prompt. */
+    lock(b, cat, idx) {
+      const p = state.current.picks[cat]?.[idx]; if (!p || !p.item) return;
+      const has = state.locks.some(l => l.cat === cat && l.item === p.item);
+      setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.item === p.item)) : [...state.locks, { cat, item: p.item }] });
+    },
+    /** Re-roll one pick. The new prompt replaces the newest history entry; the old pick's lock goes. */
+    reroll(b, cat, idx) {
+      const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx, state.locks);
+      if (!next) { b.textContent = 'No other option'; return; }
+      setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.item === old?.item)) });
+    },
+    /** Bring back history entry `idx` as the current prompt, moved to the top of history, with no locks. */
+    restore(b, cat, idx) { const p = state.history[idx]; if (p) setState({ current: p, history: [p, ...state.history.filter((_, i) => i !== idx)], locks: [], view: 'main' }); },
+    /** Choose a spice preset: its odds replace the current ones. */
+    spice(b) { const d = draft(); d.spice = b.dataset.v; const pr = SPICE_PRESETS[b.dataset.v]; Object.assign(d.complexity, pr, { optionalCategoryChance: { ...d.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } }); setState({ config: d }); },
+    /** Remove a custom item (only custom items can be removed), keeping min and max within the items left. */
+    del(b, cat, idx) { const d = draft(); const c = d.categories.find(x => x.id === cat); if (!c?.items[idx]?.custom) return; c.items.splice(idx, 1); c.min = Math.min(c.min, c.items.length); c.max = Math.min(c.max, c.items.length); setState({ config: d }); },
+    /** Hide the repair notices. */
+    dismiss() { setState({ notices: [] }); }
+  };
+
+  /** Sheet clicks: a close button goes back one screen; anything with `data-act` runs its clickActions entry. */
   function onSheetClick(e) {
     const b = e.target.closest('[data-act],[data-close]'); if (!b) return;
     if (b.hasAttribute('data-close')) return setState({ view: state.view === 'settings' ? 'tweak' : 'main' });
-    const cat = Number(b.dataset.cat), idx = Number(b.dataset.idx);
-    switch (b.dataset.act) {
-      case 'lock': {
-        const p = state.current.picks[cat]?.[idx]; if (!p || !p.item) return;
-        const has = state.locks.some(l => l.cat === cat && l.item === p.item);
-        return setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.item === p.item)) : [...state.locks, { cat, item: p.item }] });
-      }
-      case 'reroll': {
-        const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx, state.locks);
-        if (!next) { b.textContent = 'No other option'; return; }
-        return setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.item === old?.item)) });
-      }
-      case 'restore': { const p = state.history[idx]; if (p) setState({ current: p, history: [p, ...state.history.filter((_, i) => i !== idx)], locks: [], view: 'main' }); return; }
-      case 'spice': { const d = draft(); d.spice = b.dataset.v; const pr = SPICE_PRESETS[b.dataset.v]; Object.assign(d.complexity, pr, { optionalCategoryChance: { ...d.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } }); return setState({ config: d }); }
-      case 'del': { const d = draft(); const c = d.categories.find(x => x.id === cat); if (!c?.items[idx]?.custom) return; c.items.splice(idx, 1); c.min = Math.min(c.min, c.items.length); c.max = Math.min(c.max, c.items.length); return setState({ config: d }); }
-      case 'dismiss': return setState({ notices: [] });
-    }
+    const act = b.dataset.act;
+    if (Object.hasOwn(clickActions, act)) clickActions[act](b, Number(b.dataset.cat), Number(b.dataset.idx));
   }
-  function onSheetChange(e) {
-    const t = e.target, act = t.dataset.act, cat = Number(t.dataset.cat), idx = Number(t.dataset.idx); if (!act) return;
-    const d = draft(), c = d.categories.find(x => x.id === cat);
-    if (act === 'catOn' && c) { c.enabled = t.checked === true; return setState({ config: d }); }
-    if (act === 'itemOn' && c?.items[idx]) { c.items[idx].enabled = t.checked === true; return setState({ config: d }); }
-    if (act === 'weight' && c?.items[idx]) { const v = readNum(t, RANGES.weight.min, RANGES.weight.max); if (v === null) { t.value = c.items[idx].weight; return; } c.items[idx].weight = Valid.clampTo(v, RANGES.weight); return setState({ config: d }, { settings: false }); }
-    if (act === 'pick' && c) {
+
+  /**
+   * Change handlers on the settings sheet, keyed by the input's `data-act`. Each gets the input, a draft copy
+   * of the config to edit, the input's category in that draft (if any) and its `data-idx`. Invalid input is
+   * put back to the current value, with a message where the field has room for one.
+   */
+  const changeActions = {
+    /** Turn a category on or off. */
+    catOn(t, d, c) { if (!c) return; c.enabled = t.checked === true; setState({ config: d }); },
+    /** Turn an item on or off. */
+    itemOn(t, d, c, idx) { if (!c?.items[idx]) return; c.items[idx].enabled = t.checked === true; setState({ config: d }); },
+    /** Set an item's weight. The settings screen isn't re-rendered, so the slider keeps focus while dragging. */
+    weight(t, d, c, idx) {
+      if (!c?.items[idx]) return;
+      const v = readNum(t, RANGES.weight.min, RANGES.weight.max); if (v === null) { t.value = c.items[idx].weight; return; }
+      c.items[idx].weight = Valid.clampTo(v, RANGES.weight); setState({ config: d }, { settings: false });
+    },
+    /** Set a category's min or max picks (`data-f`): a whole number from 0 to its item count, min ≤ max. */
+    pick(t, d, c) {
+      if (!c) return;
       const v = readNum(t, 0, c.items.length, true), f = t.dataset.f, other = f === 'min' ? c.max : c.min;
       if (v === null) { showErr(t.id, `Enter a whole number from 0 to ${c.items.length}`); t.value = c[f]; return; }
       if ((f === 'min' && v > other) || (f === 'max' && v < other)) { showErr(t.id, f === 'min' ? 'Min can’t be above max' : 'Max can’t be below min'); t.value = c[f]; return; }
-      showErr(t.id, ''); c[f] = v; return setState({ config: d });
-    }
-    if (act === 'cx') {
+      showErr(t.id, ''); c[f] = v; setState({ config: d });
+    },
+    /**
+     * Set one of the odds (`data-path` names it; 'opt:<id>' is a category's chance to appear), within the
+     * input's own min and max. Any change makes the spice 'custom'.
+     */
+    cx(t, d) {
       const path = t.dataset.path, lo = Number(t.min), hi = Number(t.max), v = readNum(t, lo, hi, path === 'maxAttributes');
       const opt = path.startsWith('opt:') ? Number(path.slice(4)) : 0;
       const cur = opt ? (d.complexity.optionalCategoryChance[opt] ?? DEFAULT_OPTIONAL_CHANCE) : d.complexity[path];
       if (v === null) { showErr(t.id, `Enter a number from ${lo} to ${hi}`); t.value = cur; return; }
       showErr(t.id, '');
       if (opt) d.complexity.optionalCategoryChance[opt] = v; else d.complexity[path] = v;
-      d.spice = 'custom'; return setState({ config: d });
+      d.spice = 'custom'; setState({ config: d });
     }
+  };
+
+  /** Sheet changes: run the changeActions entry for the input's `data-act`. */
+  function onSheetChange(e) {
+    const t = e.target, act = t.dataset.act; if (!act || !Object.hasOwn(changeActions, act)) return;
+    const d = draft(), c = d.categories.find(x => x.id === Number(t.dataset.cat));
+    changeActions[act](t, d, c, Number(t.dataset.idx));
   }
+  /** While a weight slider moves, update the number beside it without re-rendering. */
   function onSheetInput(e) { const t = e.target; if (t.dataset.act === 'weight') { const o = $(`wo-${t.dataset.cat}-${t.dataset.idx}`); if (o) o.textContent = t.value; } }
+  /** The Add form: a new custom item with a unique, non-empty name, if the category has room. */
   function onSubmit(e) {
     const f = e.target.closest('form[data-act=add]'); if (!f) return; e.preventDefault();
     const cat = Number(f.dataset.cat), input = $('add-' + cat), name = Valid.cleanString(input.value, LIMITS.name);
@@ -1115,11 +1656,16 @@ const Events = (() => {
   }
   const RESET_CONFIRM_MS = 4000;   // how long Reset stays armed for its confirming second tap
   let resetArmed = false;
+  /** Reset to defaults, after a second tap within RESET_CONFIRM_MS. Keeps history. */
   function onReset(e) {
     if (!resetArmed) { resetArmed = true; e.target.textContent = 'Tap again to reset everything'; setTimeout(() => { resetArmed = false; e.target.textContent = 'Reset to defaults'; }, RESET_CONFIRM_MS); return; }
     resetArmed = false; e.target.textContent = 'Reset to defaults'; Store.reset();
     setState({ config: Valid.validateConfig(DEFAULT_CONFIG).config, locks: [], notices: [] });
   }
+  /**
+   * Attach every event listener, once at start. Space or Enter rolls on the main screen (unless focus is on a
+   * control); Escape goes back one screen.
+   */
   function bind() {
     $('roll').addEventListener('click', roll);
     $('openTweak').addEventListener('click', () => setState({ view: 'tweak' }));
@@ -1138,10 +1684,15 @@ const Events = (() => {
 })();
 
 // ===== 10. DEV CHECKS =====
-// Open the page with #selftest. Rolls 10,000 prompts per spice preset and runs validation cases.
-// Deterministic: every random draw comes from `seed`, so a failure reproduces with runSelfTest(n, seed).
-// Math.random throws while it runs, so code that forgets to pass its rng fails the test instead of
-// making it flaky. Assertions must hold for every seed (node selftest.js --seeds N checks many).
+// Open the page with #selftest, or run node selftest.js.
+/**
+ * Run the self-tests (SELF_TESTS). Deterministic: every random draw comes from `seed`, so a failure reproduces
+ * with runSelfTest(n, seed). Math.random throws while it runs, so code that forgets to pass its rng fails the
+ * test instead of making it flaky. Assertions must hold for every seed (node selftest.js --seeds N checks many).
+ * @param {number} [n]  rolls per spice preset
+ * @param {number} [seed]
+ * @returns {{text: string, failures: string[]}}
+ */
 function runSelfTest(n = 10000, seed = 42) {
   const realRandom = Math.random;
   Math.random = () => { throw new Error('unseeded Math.random: pass the rng through'); };
@@ -1149,9 +1700,14 @@ function runSelfTest(n = 10000, seed = 42) {
   catch (e) { const text = `seed ${seed}\nFAILED (1):\n  self-test threw ${e.message}`; return { text, failures: [text] }; }
   finally { Math.random = realRandom; }
 }
-// FNV-1a: a stable 32-bit hash of a test's label.
+/** FNV-1a: a stable 32-bit hash of a test's label, mixed into the seed by rngFor. */
 const labelHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193); return h >>> 0; };
-function selfTestBody(n, seed) {
+/**
+ * Build the helpers every self-test gets.
+ * @returns {{ok: (cond: boolean, msg: string) => void, out: string[], fail: string[], rngFor: (label: string) => Rng,
+ *   clone: <T>(x: T) => T, same: (a: *, b: *) => boolean, canon: (x: *) => string, base: Config, n: number}}
+ */
+function selfTestContext(n, seed) {
   const out = [`seed ${seed}`], fail = [];
   // One independent stream per test, keyed by label, so adding or reordering tests never shifts another's draws.
   const rngFor = label => Rand.seeded(seed ^ labelHash(label));
@@ -1160,58 +1716,60 @@ function selfTestBody(n, seed) {
   // Deep equality that ignores key order.
   const canon = x => JSON.stringify(x, (k, v) => Valid.isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
   const same = (a, b) => canon(a) === canon(b);
-  const base = Valid.validateConfig(DEFAULT_CONFIG).config;
-  ok(Valid.validateConfig(DEFAULT_CONFIG).errors.length === 0, `DEFAULT_CONFIG needs repair: ${Valid.validateConfig(DEFAULT_CONFIG).errors[0]}`);
-  ok(base.excludes.length === DEFAULT_CONFIG.excludes.length && base.combos.length === DEFAULT_CONFIG.combos.length, 'DEFAULT_CONFIG has rules naming missing ids');
-  // Ids: unique, below CUSTOM_ID_START, never a retired one.
-  const idProblems = (raw, retired) => {
-    const cats = raw.categories.map(c => c.id), items = raw.categories.flatMap(c => c.items.map(i => i.id)), p = [];
-    if (new Set(cats).size !== cats.length || new Set(items).size !== items.length) p.push('duplicate id');
-    if (cats.concat(items).some(i => !Number.isInteger(i) || i < 1 || i >= CUSTOM_ID_START)) p.push(`id outside 1–${CUSTOM_ID_START - 1}`);
-    const reused = [...cats.filter(i => retired.categories.includes(i)), ...items.filter(i => retired.items.includes(i))];
-    if (reused.length) p.push(`reuses retired id ${reused.join(', ')}`);
-    return p;
-  };
-  ok(idProblems(DEFAULT_CONFIG, RETIRED_IDS).length === 0, `DEFAULT_CONFIG ids: ${idProblems(DEFAULT_CONFIG, RETIRED_IDS).join('; ')}`);
-  ok(idProblems(DEFAULT_CONFIG, { categories: [CAT.line], items: [101] }).length === 1, 'retired id check does not fire');
-  const CRIMP = 101, SLOPER = 102;
-  for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
-    const rng = rngFor('spice ' + name), cfg = clone(base);
-    Object.assign(cfg.complexity, pr, { optionalCategoryChance: pr.optionalCategoryChance });
-    cfg.categories[0].items.find(x => x.id === CRIMP).enabled = false;   // disabled never appears
-    cfg.categories[0].items.find(x => x.id === SLOPER).weight = 0;       // zero weight never appears
-    let attrs = 0, combos = 0, rares = 0, twists = 0; const freq = {};
-    const rareIds = new Set(cfg.categories.flatMap(c => c.items.filter(i => i.rare).map(i => i.id)));
-    for (let i = 0; i < n; i++) {
-      const p = Gen.generate(cfg, {}, rng);
-      const all = Object.values(p.picks).flat(), ids = new Set(all.map(x => x.item));
-      let a = 0;
-      for (const c of cfg.categories) {
-        const k = (p.picks[c.id] || []).length;
-        ok(k <= c.max, `${name}: ${c.label} over max`);
-        if (c.min > 0) ok(k >= c.min, `${name}: ${c.label} under min`);
-        if (!c.free) a += k;
-      }
-      ok(a <= cfg.complexity.maxAttributes, `${name}: over maxAttributes`);
-      ok(all.every(x => Number.isInteger(x.item)), `${name}: pick without an item id`);
-      ok(!ids.has(CRIMP) && !ids.has(SLOPER), `${name}: disabled or zero-weight item rolled`);
-      for (const [x, y] of cfg.excludes) ok(!(ids.has(x) && ids.has(y)), `${name}: excluded pair ${x} + ${y}`);
-      for (const m of p.picks[CAT.moves] || []) if (m.target) ok(!/crimp|sloper/.test(m.target) && Number.isInteger(m.targetItem), `${name}: bad target ${m.target}`);
-      attrs += a; if (p.combo) combos++; if (all.some(x => rareIds.has(x.item))) rares++; if (p.picks[CAT.twist]) twists++;
-      for (const h of p.picks[CAT.holds] || []) freq[h.name] = (freq[h.name] || 0) + 1;
-    }
-    out.push(`${name.padEnd(7)} avg attributes ${(attrs / n).toFixed(2)}  combo ${(100 * combos / n).toFixed(1)}%  rare ${(100 * rares / n).toFixed(1)}%  twist ${(100 * twists / n).toFixed(1)}%`);
-    if (name === 'mild') ok(attrs / n >= 2 && attrs / n <= 3.2, `mild avg attributes ${(attrs / n).toFixed(2)} outside 2–3.2`);
-    if (name === 'medium') {
-      const hs = cfg.categories[0].items.filter(i => i.enabled && i.weight > 0 && !i.rare), tw = hs.reduce((s, i) => s + i.weight, 0), tot = hs.reduce((s, i) => s + (freq[i.name] || 0), 0);
-      out.push('  hold frequency (medium, non-rare): observed vs weight share');
-      for (const i of hs) out.push(`    ${i.name.padEnd(12)} ${(100 * (freq[i.name] || 0) / tot).toFixed(1).padStart(5)}%  vs ${(100 * i.weight / tw).toFixed(1).padStart(5)}%`);
-    }
+  return { ok, out, fail, rngFor, clone, same, canon, base: Valid.validateConfig(DEFAULT_CONFIG).config, n };
+}
+// Default item ids the tests refer to.
+const CRIMP = 101, SLOPER = 102;
+/** Apply overrides to defaults `d` (and presets `pr`) the way a load does, and validate the result. */
+const withOverrides = (base, clone) => (o, d = base, pr = SPICE_PRESETS) => Valid.validateConfig(Store.fromOverrides(Valid.validateOverrides(o).overrides, clone(d), pr));
+/**
+ * A tuned config with custom items and rules, and its saved overrides. Several override tests start from it.
+ * @returns {{U: number, tv: {config: Config, errors: string[]}, to: Overrides}}
+ */
+function tunedFixture(base, clone) {
+  const cfg = clone(base), U = CUSTOM_ID_START;
+  cfg.categories[0].items.find(i => i.id === CRIMP).weight = 9; cfg.categories[0].items.find(i => i.id === SLOPER).enabled = false;
+  cfg.categories[2].min = 2; cfg.categories[5].enabled = false;
+  cfg.categories[0].items.push({ id: U, name: 'Tufa', weight: 4, enabled: true, custom: true });
+  cfg.categories[2].items.push({ id: U + 1, name: 'Mega dyno', weight: 2, enabled: true, custom: true, kind: 'dynamic' });
+  cfg.excludes.push([U, U + 1]); cfg.affinities[U] = [202]; cfg.affinities[CRIMP] = [...cfg.affinities[CRIMP], U]; cfg.combos.push({ a: U + 1, b: 305, weight: 2 });
+  cfg.spice = 'custom'; cfg.complexity.maxAttributes = 5; cfg.complexity.optionalCategoryChance[CAT.scale] = 0.5;
+  const tv = Valid.validateConfig(cfg);
+  const to = Store.toOverrides(tv.config, clone(base));
+  return { U, tv, to };
+}
+/**
+ * Check one roll against the rules that hold for every draw: pick limits, maxAttributes, item ids, no disabled
+ * (CRIMP) or zero-weight (SLOPER) item, no excluded pair, and well-formed targets.
+ * @returns {number} the attributes the roll used, for the stats
+ */
+function checkRoll(ok, cfg, p, name) {
+  const all = Object.values(p.picks).flat(), ids = new Set(all.map(x => x.item));
+  let a = 0;
+  for (const c of cfg.categories) {
+    const k = (p.picks[c.id] || []).length;
+    ok(k <= c.max, `${name}: ${c.label} over max`);
+    if (c.min > 0) ok(k >= c.min, `${name}: ${c.label} under min`);
+    if (!c.free) a += k;
   }
-  // Validation cases: result must always be valid (re-validates clean) and rollable.
+  ok(a <= cfg.complexity.maxAttributes, `${name}: over maxAttributes`);
+  ok(all.every(x => Number.isInteger(x.item)), `${name}: pick without an item id`);
+  ok(!ids.has(CRIMP) && !ids.has(SLOPER), `${name}: disabled or zero-weight item rolled`);
+  for (const [x, y] of cfg.excludes) ok(!(ids.has(x) && ids.has(y)), `${name}: excluded pair ${x} + ${y}`);
+  for (const m of p.picks[CAT.moves] || []) if (m.target) ok(!/crimp|sloper/.test(m.target) && Number.isInteger(m.targetItem), `${name}: bad target ${m.target}`);
+  return a;
+}
+/** Report lines: each non-rare hold's share of the rolled holds against its share of the weight. */
+function holdFrequencyLines(cfg, freq) {
+  const hs = cfg.categories[0].items.filter(i => i.enabled && i.weight > 0 && !i.rare), tw = hs.reduce((s, i) => s + i.weight, 0), tot = hs.reduce((s, i) => s + (freq[i.name] || 0), 0);
+  return ['  hold frequency (medium, non-rare): observed vs weight share',
+    ...hs.map(i => `    ${i.name.padEnd(12)} ${(100 * (freq[i.name] || 0) / tot).toFixed(1).padStart(5)}%  vs ${(100 * i.weight / tw).toFixed(1).padStart(5)}%`)];
+}
+/** Configs broken in every way validation must repair: the result must be valid, clean and rollable. */
+function badConfigs(base) {
   const huge = 'x'.repeat(10240);
   const holds = base.categories[0];
-  const bad = {
+  return {
     null: null, string: 'hello', nanWeights: { ...base, categories: base.categories.map(c => ({ ...c, items: c.items.map((it, i) => ({ ...it, weight: [NaN, -5, 1e9, 'abc'][i % 4] })) })) },
     minOverMax: { ...base, categories: base.categories.map(c => ({ ...c, min: 9, max: 1 })) },
     emptyName: { ...base, categories: [{ ...holds, items: [{ id: 1, name: '' }, { id: 2, name: '  ' }, { id: CRIMP, name: 'Crimp', weight: 2 }] }] },
@@ -1222,20 +1780,106 @@ function selfTestBody(n, seed) {
     missingIds: { ...base, categories: [{ ...holds, items: [{ name: 'A' }, { name: 'B', id: 'x' }, { name: 'C', id: -3 }, ...holds.items] }, ...base.categories.slice(1)] },
     duplicateIds: { ...base, categories: [{ ...holds, items: [...holds.items, { id: CRIMP, name: 'Crimp again' }] }, { ...base.categories[1], items: [...base.categories[1].items, { id: 305, name: 'Not pogo' }] }, ...base.categories.slice(2)] }
   };
-  for (const [k, raw] of Object.entries(bad)) {
-    let r; try { r = Valid.validateConfig(raw); } catch (e) { fail.push(`validate threw on ${k}: ${e.message}`); continue; }
-    const again = Valid.validateConfig(r.config);
-    ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
-    try { const rng = rngFor('bad config ' + k); for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
-    ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= RANGES.weight.min && i.weight <= RANGES.weight.max)), `${k}: out-of-range values survived`);
-    const ids = r.config.categories.flatMap(c => c.items.map(i => i.id));
-    ok(ids.every(i => Number.isInteger(i) && i > 0) && new Set(ids).size === ids.length, `${k}: item ids not unique positive integers`);
-  }
-  ok(Valid.validateConfig(bad.allDisabled).warnings.length > 0, 'allDisabled: no warning');
-  ok(Valid.validateConfig(DEFAULT_CONFIG).warnings.length === 0, `DEFAULT_CONFIG warns: ${Valid.validateConfig(DEFAULT_CONFIG).warnings[0]}`);
-
+}
+/**
+ * The defaults as schema v1 stored them (text category ids, rules by item name), plus a changed weight,
+ * custom items and rules, and a default item that no longer exists.
+ */
+function v1Fixture(base) {
+  const nameOf = new Map(base.categories.flatMap(c => c.items.map(i => [i.id, i.name])));
+  const oldId = Object.fromEntries(Object.entries(CAT).map(([k, v]) => [v, k]));
+  const v1 = {
+    spice: 'custom',
+    categories: base.categories.map(c => ({ ...c, id: oldId[c.id], items: c.items.map(({ id, ...it }) => it) })),
+    complexity: { ...base.complexity, optionalCategoryChance: { qualities: 0.9, scale: 0.35, line: 0.3, twist: 0.12 } },
+    excludes: base.excludes.map(e => e.map(i => nameOf.get(i))),
+    affinities: Object.fromEntries(Object.entries(base.affinities).map(([k, v]) => [nameOf.get(Number(k)), v.map(i => nameOf.get(i))])),
+    combos: base.combos.map(x => ({ ...x, a: nameOf.get(x.a), b: nameOf.get(x.b) }))
+  };
+  v1.categories[0].items.find(i => i.name === 'Pinch').weight = 8;
+  v1.categories[0].items.push({ name: 'Tufa', weight: 4, enabled: true, custom: true }, { name: 'Long gone', weight: 4, enabled: true });
+  v1.categories[2].items.push({ name: 'Mega dyno', weight: 4, enabled: true, custom: true });
+  v1.excludes.push(['Tufa', 'Mega dyno']); v1.affinities.Tufa = ['Compression'];
+  return v1;
+}
+/**
+ * An in-memory stand-in for localStorage. `m` is its Map, for inspecting what was written.
+ * @param {boolean} [failWrites]  every setItem throws, like a full or blocked storage
+ */
+const fakeStorage = (failWrites = false) => { const m = new Map(); return { m,
+  getItem: k => m.has(k) ? m.get(k) : null, removeItem: k => { m.delete(k); },
+  setItem: (k, v) => { if (failWrites) throw new Error('QuotaExceededError'); m.set(k, String(v)); } }; };
+/**
+ * Run `fn` with Store on fake storage, so the user's real data is never touched, and always restore it.
+ * `fn` gets loadWith(key, raw?): a fresh fake holding `raw` under `key`, which Store then uses.
+ */
+function withFakeStorage(fn) {
+  const prev = Store.useStorage(null);
+  try { fn((key, raw) => { const f = fakeStorage(); if (raw !== undefined) f.m.set(key, raw); Store.useStorage(f); return f; }); }
+  finally { Store.useStorage(prev); }
+}
+/**
+ * The self-tests, in order: [name, test]. Each test gets the context from selfTestContext and reports through
+ * `ok`. Use `rngFor` for any randomness, never a shared generator (see "Deterministic tests" in CLAUDE.md).
+ * @type {[string, (t: ReturnType<typeof selfTestContext>) => void][]}
+ */
+const SELF_TESTS = [
+  // The default config is valid, its rules name real ids, and ids are unique, in range and never retired.
+  ['default config', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    ok(Valid.validateConfig(DEFAULT_CONFIG).errors.length === 0, `DEFAULT_CONFIG needs repair: ${Valid.validateConfig(DEFAULT_CONFIG).errors[0]}`);
+    ok(base.excludes.length === DEFAULT_CONFIG.excludes.length && base.combos.length === DEFAULT_CONFIG.combos.length, 'DEFAULT_CONFIG has rules naming missing ids');
+    // Ids: unique, below CUSTOM_ID_START, never a retired one.
+    /** What is wrong with a config's ids, given the retired ones; [] when nothing is. */
+    const idProblems = (raw, retired) => {
+      const cats = raw.categories.map(c => c.id), items = raw.categories.flatMap(c => c.items.map(i => i.id)), p = [];
+      if (new Set(cats).size !== cats.length || new Set(items).size !== items.length) p.push('duplicate id');
+      if (cats.concat(items).some(i => !Number.isInteger(i) || i < 1 || i >= CUSTOM_ID_START)) p.push(`id outside 1–${CUSTOM_ID_START - 1}`);
+      const reused = [...cats.filter(i => retired.categories.includes(i)), ...items.filter(i => retired.items.includes(i))];
+      if (reused.length) p.push(`reuses retired id ${reused.join(', ')}`);
+      return p;
+    };
+    ok(idProblems(DEFAULT_CONFIG, RETIRED_IDS).length === 0, `DEFAULT_CONFIG ids: ${idProblems(DEFAULT_CONFIG, RETIRED_IDS).join('; ')}`);
+    ok(idProblems(DEFAULT_CONFIG, { categories: [CAT.line], items: [101] }).length === 1, 'retired id check does not fire');
+    ok(Valid.validateConfig(DEFAULT_CONFIG).warnings.length === 0, `DEFAULT_CONFIG warns: ${Valid.validateConfig(DEFAULT_CONFIG).warnings[0]}`);
+  }],
+  // Every roll respects pick limits, maxAttributes, excludes and disabled items; prints the stats per preset.
+  ['rolls per spice preset', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
+      const rng = rngFor('spice ' + name), cfg = clone(base);
+      Object.assign(cfg.complexity, pr, { optionalCategoryChance: pr.optionalCategoryChance });
+      cfg.categories[0].items.find(x => x.id === CRIMP).enabled = false;   // disabled never appears
+      cfg.categories[0].items.find(x => x.id === SLOPER).weight = 0;       // zero weight never appears
+      let attrs = 0, combos = 0, rares = 0, twists = 0; const freq = {};
+      const rareIds = new Set(cfg.categories.flatMap(c => c.items.filter(i => i.rare).map(i => i.id)));
+      for (let i = 0; i < n; i++) {
+        const p = Gen.generate(cfg, {}, rng), all = Object.values(p.picks).flat();
+        attrs += checkRoll(ok, cfg, p, name);
+        if (p.combo) combos++; if (all.some(x => rareIds.has(x.item))) rares++; if (p.picks[CAT.twist]) twists++;
+        for (const h of p.picks[CAT.holds] || []) freq[h.name] = (freq[h.name] || 0) + 1;
+      }
+      out.push(`${name.padEnd(7)} avg attributes ${(attrs / n).toFixed(2)}  combo ${(100 * combos / n).toFixed(1)}%  rare ${(100 * rares / n).toFixed(1)}%  twist ${(100 * twists / n).toFixed(1)}%`);
+      if (name === 'mild') ok(attrs / n >= 2 && attrs / n <= 3.2, `mild avg attributes ${(attrs / n).toFixed(2)} outside 2–3.2`);
+      if (name === 'medium') out.push(...holdFrequencyLines(cfg, freq));
+    }
+  }],
+  // Validation cases: the result must always be valid (re-validates clean) and rollable.
+  ['bad configs', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const bad = badConfigs(base);
+    for (const [k, raw] of Object.entries(bad)) {
+      let r; try { r = Valid.validateConfig(raw); } catch (e) { fail.push(`validate threw on ${k}: ${e.message}`); continue; }
+      const again = Valid.validateConfig(r.config);
+      ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
+      try { const rng = rngFor('bad config ' + k); for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
+      ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= RANGES.weight.min && i.weight <= RANGES.weight.max)), `${k}: out-of-range values survived`);
+      const ids = r.config.categories.flatMap(c => c.items.map(i => i.id));
+      ok(ids.every(i => Number.isInteger(i) && i > 0) && new Set(ids).size === ids.length, `${k}: item ids not unique positive integers`);
+    }
+    ok(Valid.validateConfig(bad.allDisabled).warnings.length > 0, 'allDisabled: no warning');
+    { const r = Valid.validateConfig(bad.missingIds); ok(r.errors.filter(e => /had no id/.test(e)).length === 3 && r.config.categories[0].items.slice(0, 3).every(i => i.id >= CUSTOM_ID_START), 'missingIds: ids not assigned from the custom range'); }
+    { const r = Valid.validateConfig(bad.danglingExclude).config; ok(r.excludes.length === 0 && r.combos.length === 0 && Object.keys(r.affinities).length === 0, 'danglingExclude: dangling or name-based rules survived'); }
+  }],
   // An optional category whose items all have weight 0 warns while it is set to appear, and never appears.
-  {
+  ['zero-weight optional', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
     const cfg = clone(base); cfg.complexity.optionalCategoryChance[CAT.scale] = 0.35;
     const scale = cfg.categories.find(c => c.id === CAT.scale); scale.items.forEach(i => { i.weight = 0; });
     const w = Valid.validateConfig(cfg).warnings;
@@ -1246,33 +1890,25 @@ function selfTestBody(n, seed) {
     ok(Valid.validateConfig(cfg).warnings.length === 0, 'zero-weight optional: warns although set to 0%');
     scale.enabled = false; cfg.complexity.optionalCategoryChance[CAT.scale] = 0.35;
     ok(Valid.validateConfig(cfg).warnings.length === 0, 'zero-weight optional: warns although the category is off');
-  }
-  { const r = Valid.validateConfig(bad.missingIds); ok(r.errors.filter(e => /had no id/.test(e)).length === 3 && r.config.categories[0].items.slice(0, 3).every(i => i.id >= CUSTOM_ID_START), 'missingIds: ids not assigned from the custom range'); }
-  { const r = Valid.validateConfig(bad.danglingExclude).config; ok(r.excludes.length === 0 && r.combos.length === 0 && Object.keys(r.affinities).length === 0, 'danglingExclude: dangling or name-based rules survived'); }
-
-  // Saved settings are overrides only; everything the user didn't change follows the code.
-  {
-    const F = (o, d = base, pr = SPICE_PRESETS) => Valid.validateConfig(Store.fromOverrides(Valid.validateOverrides(o).overrides, clone(d), pr));
+  }],
+  // Saved settings are overrides only: untouched defaults save nothing, and a tuned config round-trips saving only its changes.
+  ['overrides round-trip', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const F = withOverrides(base, clone);
+    const { U, tv, to } = tunedFixture(base, clone);
     const empty = Store.toOverrides(clone(base), clone(base));
     ok(same(empty, Valid.emptyOverrides()), `untouched defaults saved as ${canon(empty).slice(0, 80)}`);
     ok(same(F(empty).config, base) && F(empty).errors.length === 0, 'empty overrides do not give the defaults');
-    // A tuned config with custom items and rules round-trips, and only the changes are saved.
-    const t = clone(base), U = CUSTOM_ID_START;
-    t.categories[0].items.find(i => i.id === CRIMP).weight = 9; t.categories[0].items.find(i => i.id === SLOPER).enabled = false;
-    t.categories[2].min = 2; t.categories[5].enabled = false;
-    t.categories[0].items.push({ id: U, name: 'Tufa', weight: 4, enabled: true, custom: true });
-    t.categories[2].items.push({ id: U + 1, name: 'Mega dyno', weight: 2, enabled: true, custom: true, kind: 'dynamic' });
-    t.excludes.push([U, U + 1]); t.affinities[U] = [202]; t.affinities[CRIMP] = [...t.affinities[CRIMP], U]; t.combos.push({ a: U + 1, b: 305, weight: 2 });
-    t.spice = 'custom'; t.complexity.maxAttributes = 5; t.complexity.optionalCategoryChance[CAT.scale] = 0.5;
-    const tv = Valid.validateConfig(t); ok(tv.errors.length === 0, `tuned config needs repair: ${tv.errors[0]}`);
-    const to = Store.toOverrides(tv.config, clone(base));
+    ok(tv.errors.length === 0, `tuned config needs repair: ${tv.errors[0]}`);
     ok(same(F(to).config, tv.config) && F(to).errors.length === 0, 'tuned config does not round-trip');
     ok(Valid.validateOverrides(to).errors.length === 0 && same(Valid.validateOverrides(to).overrides, to), 'saved overrides are not clean');
     ok(Object.keys(to.items).length === 2 && Object.keys(to.categories).length === 2 && to.custom.length === 2 && to.complexity.maxAttributes === 5
       && to.complexity.optionalCategoryChance[CAT.scale] === 0.5 && Object.keys(to.complexity).length === 2
       && to.excludes.length === 1 && to.combos.length === 1 && same(to.affinities, { [U]: [202], [CRIMP]: [U] }), `overrides hold more than the changes: ${canon(to).slice(0, 200)}`);
-
-    // Later changes to the code reach the saved settings.
+  }],
+  // Later changes to the code reach the saved settings.
+  ['overrides follow code changes', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const F = withOverrides(base, clone);
+    const { U, tv, to } = tunedFixture(base, clone);
     const d2 = clone(base), h2 = d2.categories[0];
     h2.items.find(i => i.id === CRIMP).weight = 2;                          // user changed it: keeps 9
     h2.items.find(i => i.id === 103).weight = 1;                            // untouched: follows the code
@@ -1290,7 +1926,11 @@ function selfTestBody(n, seed) {
     ok(r.categories[2].max === 3 && r.categories[2].min === 2, 'code change: pick counts wrong');
     ok(rh.items.some(i => i.id === U) && r.categories[2].items.some(i => i.id === U + 1), 'code change: custom item lost');
     ok(rh.items.findIndex(i => i.id === U) > rh.items.findIndex(i => i.id === 112), 'code change: custom items not after the defaults');
-    // Presets: odds follow the code while a preset is chosen, not once the user has custom odds.
+  }],
+  // Presets: odds follow the code while a preset is chosen, not once the user has custom odds.
+  ['overrides and presets', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const F = withOverrides(base, clone);
+    const { U, tv, to } = tunedFixture(base, clone);
     const sp = clone(base), pr = SPICE_PRESETS.spicy;
     sp.spice = 'spicy'; Object.assign(sp.complexity, pr, { optionalCategoryChance: { ...sp.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } });
     const so = Store.toOverrides(Valid.validateConfig(sp).config, clone(base));
@@ -1298,8 +1938,11 @@ function selfTestBody(n, seed) {
     const p2 = { ...SPICE_PRESETS, spicy: { ...pr, maxAttributes: 7 }, medium: { ...SPICE_PRESETS.medium, maxAttributes: 2 } };
     ok(F(so, base, p2).config.complexity.maxAttributes === 7, 'preset change did not reach a preset user');
     ok(F(to, base, p2).config.complexity.maxAttributes === 5, 'preset change reached a custom user');
-
-    // Bad stored overrides are repaired, and the repair is clean and rollable.
+  }],
+  // Bad stored overrides are repaired, and the repair is clean and rollable.
+  ['bad overrides', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const F = withOverrides(base, clone);
+    const { U, tv, to } = tunedFixture(base, clone);
     const badO = {
       notObject: 'x', nullish: null,
       badIds: JSON.parse('{"items":{"abc":{"weight":2},"__proto__":{"weight":1},"101":{"weight":"NaN","enabled":"yes"},"102":"no","103":{"weight":99}},"categories":{"1":{"min":-1,"max":2.5},"x":{}},"complexity":"no"}'),
@@ -1315,8 +1958,11 @@ function selfTestBody(n, seed) {
     }
     { const r = Valid.validateOverrides(badO.badCustom).overrides; ok(r.custom.length === 2 && r.custom[1].weight === 10 && !F(r).config.categories.some(c => c.items.some(i => i.name === 'Lost')), 'badCustom: wrong items kept'); }
     { const r = Valid.validateOverrides(badO.badIds).overrides; ok(same(r.items, { 103: { weight: 10 } }) && same(r.categories, {}), `badIds: kept ${canon(r.items)}`); }
-
-    // Schema v2 stored the full config: it becomes overrides, with stale text dropped.
+  }],
+  // Schema v2 stored the full config: it becomes overrides, with stale text dropped.
+  ['migrate v2', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const F = withOverrides(base, clone);
+    const { U, tv, to } = tunedFixture(base, clone);
     const v2 = clone(base); Object.assign(v2.categories[0].items.find(i => i.id === CRIMP), { name: 'Old crimp', weight: 9 }); v2.categories[0].label = 'Old label';
     v2.categories[0].items.push({ id: 450, name: 'Retired default', weight: 3, enabled: true });
     const m2 = Store.fromStored({ schemaVersion: 2, config: v2 }, clone(base));
@@ -1324,24 +1970,10 @@ function selfTestBody(n, seed) {
     ok(m2.config.categories[0].label === 'Hold types' && m2.config.categories[0].items[0].name === 'Crimp' && m2.config.categories[0].items[0].weight === 9 && !m2.config.categories[0].items.some(i => i.id === 450), 'migrate v2: wrong result');
     ok(same(Store.toOverrides(Store.fromStored({ schemaVersion: 2, config: clone(base) }, clone(base)).config, clone(base)), Valid.emptyOverrides()), 'migrate v2: untouched config not empty overrides');
     ok(Store.fromStored({ schemaVersion: 9 }).note && Store.fromStored([]).note, 'unknown version or shape not refused');
-  }
-
+  }],
   // Migration from schema v1 (text ids, references by name).
-  {
-    const nameOf = new Map(base.categories.flatMap(c => c.items.map(i => [i.id, i.name])));
-    const oldId = Object.fromEntries(Object.entries(CAT).map(([k, v]) => [v, k]));
-    const v1 = {
-      spice: 'custom',
-      categories: base.categories.map(c => ({ ...c, id: oldId[c.id], items: c.items.map(({ id, ...it }) => it) })),
-      complexity: { ...base.complexity, optionalCategoryChance: { qualities: 0.9, scale: 0.35, line: 0.3, twist: 0.12 } },
-      excludes: base.excludes.map(e => e.map(i => nameOf.get(i))),
-      affinities: Object.fromEntries(Object.entries(base.affinities).map(([k, v]) => [nameOf.get(Number(k)), v.map(i => nameOf.get(i))])),
-      combos: base.combos.map(x => ({ ...x, a: nameOf.get(x.a), b: nameOf.get(x.b) }))
-    };
-    v1.categories[0].items.find(i => i.name === 'Pinch').weight = 8;
-    v1.categories[0].items.push({ name: 'Tufa', weight: 4, enabled: true, custom: true }, { name: 'Long gone', weight: 4, enabled: true });
-    v1.categories[2].items.push({ name: 'Mega dyno', weight: 4, enabled: true, custom: true });
-    v1.excludes.push(['Tufa', 'Mega dyno']); v1.affinities.Tufa = ['Compression'];
+  ['migrate v1', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const v1 = v1Fixture(base);
     const m = Store.fromStored({ schemaVersion: 1, config: clone(v1) }), cfg = m.config;
     ok(!m.note && m.errors.length === 0, `migrate v1: errors ${m.note || m.errors[0]}`);
     ok(cfg.categories.map(c => c.id).join() === base.categories.map(c => c.id).join(), 'migrate v1: category ids not mapped');
@@ -1351,14 +1983,17 @@ function selfTestBody(n, seed) {
     ok(!h.some(i => i.name === 'Long gone'), 'migrate v1: unknown default item kept');
     ok(cfg.excludes.some(e => e[0] === tufa.id && e[1] === mega.id) && cfg.affinities[tufa.id]?.[0] === 202, 'migrate v1: custom rules not mapped to ids');
     ok(cfg.complexity.optionalCategoryChance[CAT.qualities] === 0.9, 'migrate v1: category odds not mapped');
+  }],
+  // History from before state v2 is matched to item ids by name; unmatched picks keep their text.
+  ['migrate v1 history', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const cfg = Store.fromStored({ schemaVersion: 1, config: v1Fixture(base) }).config;
     const hist = Valid.validateHistory(Store.historyFromNames([{ at: 1, combo: false, picks: { holds: [{ cat: 'holds', name: 'Crimp', text: 'crimps' }], moves: [{ cat: 'moves', name: 'Ghost move', text: 'a ghost move' }], ghost: [{ cat: 'ghost', name: 'x', text: 'x' }] } }], cfg));
     const e = hist.history[0];
     ok(e && e.picks[CAT.holds][0].item === CRIMP && e.picks[CAT.moves][0].item === undefined && !e.picks.ghost, 'migrate v1: history not mapped to ids');
     ok(e && Fmt.toText(cfg, e).includes('a ghost move'), 'migrate v1: unmatched history pick lost its text');
-  }
-
+  }],
   // Re-rolling a hold re-targets the unlocked moves that pointed at it; a locked move keeps its target.
-  {
+  ['reroll hold targets', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
     const mv = (item, name) => ({ cat: CAT.moves, item, name, text: 'x', target: 'a crimp', targetItem: CRIMP });
     const p = { at: 1, combo: false, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }], [CAT.moves]: [mv(303, 'Dyno'), mv(305, 'Pogo')] } };
     const rng = rngFor('reroll hold');
@@ -1370,64 +2005,78 @@ function selfTestBody(n, seed) {
       ok(pogo.targetItem === CRIMP && pogo.target === 'a crimp', 'reroll hold: locked move lost its target');
       ok(p.picks[CAT.moves][0].targetItem === CRIMP, 'reroll hold: input prompt was mutated');
     }
-  }
-
+  }],
   // Same seed, same prompts: generate and rerollOne draw only from the rng they are given.
-  {
+  ['determinism', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
     const roll = () => { const rng = rngFor('determinism'), ps = []; let p = null;
       for (let i = 0; i < 200; i++) { p = Gen.generate(base, { prev: p }, rng); ps.push(p.picks); const r = Gen.rerollOne(base, p, CAT.moves, 0, [], rng); if (r) ps.push(r.picks); }
       return JSON.stringify(ps); };
     ok(roll() === roll(), 'determinism: the same seed gave different prompts');
-  }
-
-  // Loading from raw stored text, against a fake storage so the user's real data is never touched.
-  {
-    const fake = (failWrites = false) => { const m = new Map(); return { m,
-      getItem: k => m.has(k) ? m.get(k) : null, removeItem: k => { m.delete(k); },
-      setItem: (k, v) => { if (failWrites) throw new Error('QuotaExceededError'); m.set(k, String(v)); } }; };
-    const K = Store.K, prev = Store.useStorage(null);
-    try {
-      const loadWith = (key, raw) => { const f = fake(); if (raw !== undefined) f.m.set(key, raw); Store.useStorage(f); return f; };
-      const isDefaults = c => same(c, base);
-      let f = loadWith(K.config, '{oops'), r = Store.loadConfig();
-      ok(isDefaults(r.config) && r.errors.length === 1 && /not valid JSON/.test(r.errors[0]) && f.m.get(K.backup) === '{oops', 'load: invalid JSON not backed up and reset');
-      const junk = JSON.stringify({ schemaVersion: SCHEMA_VERSION, overrides: 'junk' });
-      f = loadWith(K.config, junk); r = Store.loadConfig();
-      ok(isDefaults(r.config) && /no readable overrides/.test(r.errors[0]) && f.m.get(K.backup) === junk, 'load: unreadable overrides not backed up');
-      f = loadWith(K.config); r = Store.loadConfig();
-      ok(isDefaults(r.config) && r.errors.length === 0 && !f.m.has(K.backup), 'load: empty storage did not give clean defaults');
-      const cfg = clone(base); cfg.categories[0].items[0].weight = 9; cfg.spice = 'spicy';
-      Object.assign(cfg.complexity, SPICE_PRESETS.spicy, { optionalCategoryChance: { ...SPICE_PRESETS.spicy.optionalCategoryChance } });
-      f = loadWith(K.config); ok(Store.saveConfig(cfg), 'save: valid config refused');
-      r = Store.loadConfig(); ok(r.errors.length === 0 && same(r.config, Valid.validateConfig(cfg).config), 'save/load: config did not round-trip');
-      for (const [why, raw, msg] of [['garbage', '{oops', /unreadable/], ['not an object', '[1,2]', /unreadable/],
-        ['future version', JSON.stringify({ schemaVersion: 99, history: [{ at: 1, picks: {} }] }), /unknown version/]]) {
-        loadWith(K.state, raw); let s = null;
-        try { s = Store.loadState(base); } catch (e) { fail.push(`load state (${why}) threw ${e.message}`); continue; }
-        ok(s.history.length === 0 && s.locks.length === 0 && s.errors.length === 1 && msg.test(s.errors[0]), `load state (${why}): got ${JSON.stringify(s.errors)}`);
-      }
-      Store.useStorage(fake(true));
-      ok(Store.saveConfig(base) === false && Store.saveState([], []) === false, 'save: storage failure not reported');
-    } finally { Store.useStorage(prev); }
-  }
-
+  }],
+  // Loading saved settings from raw stored text: bad text is backed up and reset; a saved config round-trips.
+  ['storage: settings', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => withFakeStorage(loadWith => {
+    const K = Store.K, isDefaults = c => same(c, base);
+    let f = loadWith(K.config, '{oops'), r = Store.loadConfig();
+    ok(isDefaults(r.config) && r.errors.length === 1 && /not valid JSON/.test(r.errors[0]) && f.m.get(K.backup) === '{oops', 'load: invalid JSON not backed up and reset');
+    const junk = JSON.stringify({ schemaVersion: SCHEMA_VERSION, overrides: 'junk' });
+    f = loadWith(K.config, junk); r = Store.loadConfig();
+    ok(isDefaults(r.config) && /no readable overrides/.test(r.errors[0]) && f.m.get(K.backup) === junk, 'load: unreadable overrides not backed up');
+    f = loadWith(K.config); r = Store.loadConfig();
+    ok(isDefaults(r.config) && r.errors.length === 0 && !f.m.has(K.backup), 'load: empty storage did not give clean defaults');
+    const cfg = clone(base); cfg.categories[0].items[0].weight = 9; cfg.spice = 'spicy';
+    Object.assign(cfg.complexity, SPICE_PRESETS.spicy, { optionalCategoryChance: { ...SPICE_PRESETS.spicy.optionalCategoryChance } });
+    f = loadWith(K.config); ok(Store.saveConfig(cfg), 'save: valid config refused');
+    r = Store.loadConfig(); ok(r.errors.length === 0 && same(r.config, Valid.validateConfig(cfg).config), 'save/load: config did not round-trip');
+  })],
+  // Loading history: anything unreadable or from an unknown version clears it with one notice; failed saves are reported.
+  ['storage: history and failures', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => withFakeStorage(loadWith => {
+    for (const [why, raw, msg] of [['garbage', '{oops', /unreadable/], ['not an object', '[1,2]', /unreadable/],
+      ['future version', JSON.stringify({ schemaVersion: 99, history: [{ at: 1, picks: {} }] }), /unknown version/]]) {
+      loadWith(Store.K.state, raw); let s = null;
+      try { s = Store.loadState(base); } catch (e) { fail.push(`load state (${why}) threw ${e.message}`); continue; }
+      ok(s.history.length === 0 && s.locks.length === 0 && s.errors.length === 1 && msg.test(s.errors[0]), `load state (${why}): got ${JSON.stringify(s.errors)}`);
+    }
+    Store.useStorage(fakeStorage(true));
+    ok(Store.saveConfig(base) === false && Store.saveState([], []) === false, 'save: storage failure not reported');
+  })],
   // Display uses current text where the ids still exist, stored text otherwise.
-  {
+  ['live text', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
     const p = { at: 1, combo: false, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Old', text: 'old crimps' }], [CAT.moves]: [{ cat: CAT.moves, item: 303, name: 'Dyno', text: 'a jump', target: 'an old crimp', targetItem: 103 }], 77: [{ cat: 77, item: 99999, name: 'Gone', text: 'gone thing' }] } };
     const t = Fmt.toText(base, p);
     ok(t.includes('on crimps') && t.includes('a dyno to a pinch') && t.includes('Also: gone thing.'), `live text: got "${t}"`);
     ok(Fmt.toChips(base, p, [{ cat: CAT.holds, item: CRIMP }])[0].locked, 'live text: lock by id not shown');
-  }
+  }],
+  // Malformed history is cleaned, not kept.
+  ['history validation', ({ ok, out, fail, rngFor, clone, same, canon, base, n }) => {
+    const fv = Valid.validateHistory([{ at: 'x' }, null, { at: 1, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }, 5], holds: [] } }, { at: 2, picks: 'no' }]);
+    ok(fv.history.length === 1 && fv.history[0].picks[CAT.holds].length === 1, 'malformed history not cleaned');
+    ok(Valid.validateHistory('nope').history.length === 0, 'non-array history kept');
+  }],
+];
 
-  const fv = Valid.validateHistory([{ at: 'x' }, null, { at: 1, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }, 5], holds: [] } }, { at: 2, picks: 'no' }]);
-  ok(fv.history.length === 1 && fv.history[0].picks[CAT.holds].length === 1, 'malformed history not cleaned');
-  ok(Valid.validateHistory('nope').history.length === 0, 'non-array history kept');
-  out.push('', `validation cases: ${Object.keys(bad).length + 6}`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
-  return { text: out.join('\n'), failures: fail };
+/**
+ * Run every self-test and summarise. A test that throws is reported as a failure and the rest still run.
+ * Failure messages are prefixed with the test's name.
+ * @returns {{text: string, failures: string[]}}
+ */
+function selfTestBody(n, seed) {
+  const t = selfTestContext(n, seed);
+  for (const [name, test] of SELF_TESTS) {
+    const before = t.fail.length;
+    try { test(t); } catch (e) { t.fail.push(`threw ${e.message}`); }
+    for (let i = before; i < t.fail.length; i++) if (!t.fail[i].startsWith(name + ':')) t.fail[i] = `${name}: ${t.fail[i]}`;
+  }
+  const fail = t.fail;
+  t.out.push('', `${SELF_TESTS.length} tests`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
+  return { text: t.out.join('\n'), failures: fail };
 }
 window.runSelfTest = runSelfTest;
 
 // ===== 11. INIT =====
+/**
+ * Load settings and history (showing any repairs as notices), bind events, and show the last prompt or roll a
+ * first one. With #selftest in the URL, also runs the self-test and shows its result.
+ */
 function start() {
   const c = Store.loadConfig();
   const s = Store.loadState(c.config);
