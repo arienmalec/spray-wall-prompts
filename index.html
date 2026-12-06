@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spray Wall Prompts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=Permanent+Marker&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday gym tool: loud, legible from arm's length, nothing fiddly
+   IDEA a setter's tape tag stuck on a plywood spray wall, bolt-on holds as colour
+   PICTURE the prompt tag itself, huge, on a T-nut-studded wall
+   COLOUR birch ply ground (night: painted charcoal wall), ink, hold magenta Roll, hold colours per category
+   TYPE Archivo 800 + Archivo; Permanent Marker only for the tape label
+   LAYOUT one screen: slim bar, tag fills the middle, giant Roll button in the bottom third; sheets slide over for tweaks */
+
+/* ===== Tokens ===== */
+:root{color-scheme:light dark;
+  --wall:light-dark(#e6cfa1,#211f1d);--nut:light-dark(#b89a64,#0c0b0a);
+  --ink:light-dark(#1b1712,#f3eee6);--soft:light-dark(#5c5143,#b9b0a3);
+  --tape:light-dark(#fbf7ea,#2f2b27);--tapeEdge:light-dark(#e3dcc4,#45403a);
+  --sheet:light-dark(#fffdf6,#1a1816);--line:light-dark(#d9cfb8,#3b3631);
+  --roll:#d81b60;--rollDark:#a3104a;--focus:#1f6fe5;
+  --c-holds:#0e8c8c;--c-qualities:#2364c4;--c-moves:#f2b705;--c-scale:#f07c1c;--c-line:#7b4bd0;--c-twist:light-dark(#1b1712,#f3eee6);--c-extra:#6b6257}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--wall);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow:hidden;
+  background-image:radial-gradient(circle,var(--nut) 2.2px,transparent 2.8px);background-size:46px 46px;background-position:23px 12px}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+
+/* ===== Layout ===== */
+.app{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-width:760px;margin:0 auto;
+  padding:env(safe-area-inset-top,0px) max(16px,env(safe-area-inset-right,0px)) 0 max(16px,env(safe-area-inset-left,0px))}
+.bar{display:flex;align-items:center;justify-content:space-between;padding:12px 0 6px}
+.bar h1{font-size:17px;font-weight:800;margin:0;letter-spacing:-.01em}
+.gear{width:48px;height:48px;border-radius:14px;border:2px solid var(--ink);background:var(--tape);display:grid;place-items:center;cursor:pointer}
+.gear svg{width:24px;height:24px}
+.stage{overflow:auto;display:grid;align-content:center;padding:10px 0 18px}
+
+/* ===== Prompt card (tape tag) ===== */
+.tag{position:relative;background:var(--tape);border:1px solid var(--tapeEdge);border-radius:6px;padding:28px clamp(18px,4vw,34px) 24px;
+  box-shadow:0 2px 0 var(--tapeEdge),0 14px 28px -18px rgba(0,0,0,.55);transform:rotate(-.6deg)}
+.tag::before{content:"";position:absolute;top:-12px;left:50%;width:110px;height:24px;margin-left:-55px;background:color-mix(in srgb,var(--tape) 70%,#d7c79b);opacity:.9;transform:rotate(2deg);border-radius:2px}
+.tag .lbl{font:20px/1 "Permanent Marker",cursive;color:var(--roll);margin:0 0 10px}
+.say{font-weight:800;font-size:clamp(25px,6vw,42px);line-height:1.12;letter-spacing:-.02em;margin:0;text-wrap:balance}
+.say b{font-weight:800;box-shadow:inset 0 -.32em 0 color-mix(in srgb,var(--k) 38%,transparent)}
+.say .extra{display:block;font-size:.62em;font-weight:600;margin-top:.5em;line-height:1.25}
+.tag.drop{animation:drop .32s cubic-bezier(.2,.9,.3,1.3)}
+@keyframes drop{from{transform:translateY(-14px) rotate(-2.5deg);opacity:.2}to{transform:rotate(-.6deg);opacity:1}}
+@media (prefers-reduced-motion:reduce){.tag.drop{animation:none}}
+
+/* ===== Chips ===== */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding:0;list-style:none}
+.chip{background:var(--k);color:#fff;border-radius:999px;padding:6px 13px;font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.chip.dark{color:#1b1712}
+.chip svg{width:14px;height:14px}
+.k-holds{--k:var(--c-holds)}.k-qualities{--k:var(--c-qualities)}.k-moves{--k:var(--c-moves)}.k-scale{--k:var(--c-scale)}.k-line{--k:var(--c-line)}.k-twist{--k:var(--c-twist)}.k-extra{--k:var(--c-extra)}
+.k-twist.chip{color:var(--wall)}
+
+/* ===== Roll button ===== */
+.dock{padding:8px 0 max(16px,env(safe-area-inset-bottom,0px))}
+.roll{display:block;width:100%;height:clamp(140px,34svh,300px);border:0;border-radius:32px;cursor:pointer;color:#fff;
+  font-size:clamp(40px,9vw,64px);font-weight:800;letter-spacing:-.02em;touch-action:manipulation;user-select:none;-webkit-user-select:none;
+  background:radial-gradient(circle at 28% 30%,rgba(255,255,255,.28) 0 9%,transparent 10%),radial-gradient(circle at 74% 64%,rgba(0,0,0,.14) 0 12%,transparent 13%),linear-gradient(160deg,#ec3f7b,var(--roll) 55%,var(--rollDark));
+  box-shadow:0 8px 0 var(--rollDark),0 18px 30px -12px rgba(0,0,0,.5)}
+.roll:active{transform:translateY(5px);box-shadow:0 3px 0 var(--rollDark)}
+.roll small{display:block;font-size:15px;font-weight:600;opacity:.85;letter-spacing:0}
+
+/* ===== Sheets (tweak, settings) ===== */
+.sheet{position:fixed;inset:0;background:var(--sheet);overflow:auto;z-index:5;padding:0 max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px))}
+.sheet[hidden]{display:none}
+.sheet .in{max-width:760px;margin:0 auto}
+.sheet header{position:sticky;top:0;background:var(--sheet);display:flex;align-items:center;gap:12px;padding:calc(12px + env(safe-area-inset-top,0px)) 0 12px;border-bottom:1px solid var(--line);z-index:1}
+.sheet h2{font-size:28px;line-height:1.05;margin:0;flex:1;letter-spacing:-.02em}
+.sheet h3{font-size:19px;margin:26px 0 8px}
+.btn{min-height:44px;padding:8px 16px;border-radius:12px;border:2px solid var(--ink);background:transparent;font-weight:600;cursor:pointer}
+.btn.solid{background:var(--ink);color:var(--sheet)}
+.btn.warn{border-color:var(--roll);color:var(--roll)}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--sheet)}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.row .nm{flex:1 1 140px;font-weight:600}
+.row .cat{display:block;font-size:13px;font-weight:400;color:var(--soft)}
+.dot{width:14px;height:14px;border-radius:50%;background:var(--k);flex:none}
+.hist{display:block;width:100%;text-align:left;padding:12px 0;background:none;border:0;border-bottom:1px solid var(--line);cursor:pointer}
+.hist time{display:block;font-size:13px;color:var(--soft)}
+.note{border:2px solid var(--roll);border-radius:12px;padding:10px 14px;margin:14px 0;font-size:15px}
+.note ul{margin:6px 0;padding-left:20px}
+.muted{color:var(--soft);font-size:14px}
+
+/* ===== Settings ===== */
+.seg{display:flex;flex-wrap:wrap;gap:8px}
+details{border:1px solid var(--line);border-radius:14px;margin:10px 0;padding:0 14px}
+summary{min-height:52px;display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:800;font-size:17px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:4px 18px;padding-bottom:12px}
+.fld{display:flex;align-items:center;gap:10px;min-height:48px;flex-wrap:wrap}
+.fld label{flex:1 1 120px}
+input[type=number],input[type=text]{width:6.5em;min-height:44px;padding:6px 10px;border:2px solid var(--line);border-radius:10px;background:var(--sheet);font-size:16px}
+input[type=text]{width:auto;flex:1 1 160px}
+input[type=checkbox]{width:24px;height:24px;accent-color:var(--roll);margin:0;flex:none}
+input[type=range]{flex:1 1 120px;accent-color:var(--roll);height:32px}
+output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.err{flex-basis:100%;color:var(--roll);font-size:14px;font-weight:600}
+.err:empty{display:none}
+.rare{font-size:12px;font-weight:600;border:1px solid var(--soft);border-radius:6px;padding:0 5px;color:var(--soft)}
+.ck{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+#selftest{white-space:pre-wrap;font:13px/1.45 ui-monospace,Menlo,monospace;background:var(--sheet);border-radius:12px;padding:14px;overflow:auto;max-height:60svh}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <h1>Spray wall prompts</h1>
+    <button class="gear" id="openTweak" aria-label="Edit prompt, history and settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.4"/><circle cx="10" cy="17" r="2.4"/></svg>
+    </button>
+  </div>
+  <main class="stage">
+    <section class="tag" id="tag" aria-live="polite">
+      <p class="lbl">Set this</p>
+      <p class="say" id="say">Rolling…</p>
+      <ul class="chips" id="chips"></ul>
+    </section>
+    <pre id="selftest" hidden></pre>
+  </main>
+  <div class="dock"><button class="roll" id="roll">Roll<small>tap for a new climb</small></button></div>
+</div>
+
+<section class="sheet" id="tweak" hidden aria-labelledby="tweakH">
+  <div class="in">
+    <header><h2 id="tweakH">This prompt</h2><button class="btn solid" data-close>Done</button></header>
+    <p class="muted">Locked items stay put when you tap Roll.</p>
+    <div id="tweakRows"></div>
+    <p><button class="btn" id="unlockAll">Unlock all</button> <button class="btn" id="openSettings">Settings</button></p>
+    <h3>Recent</h3>
+    <div id="history"></div>
+  </div>
+</section>
+
+<section class="sheet" id="settings" hidden aria-labelledby="setH">
+  <div class="in">
+    <header><h2 id="setH">Settings</h2><button class="btn solid" data-close>Done</button></header>
+    <div id="notices"></div>
+    <h3>Spice</h3>
+    <p class="muted">How often prompts stack extra attributes, sequences, rare moves and twists.</p>
+    <div class="seg" id="spice"></div>
+    <details id="adv"><summary>Advanced odds</summary><div class="grid2" id="advFields"></div></details>
+    <h3>Categories and weights</h3>
+    <div id="cats"></div>
+    <h3>Reset</h3>
+    <p><button class="btn warn" id="reset">Reset to defaults</button></p>
+  </div>
+</section>
+
+<script>
+{
+'use strict';
+
+// ===== 1. CONFIG =====
+// Data only. Edit vocabulary, weights and odds here.
+// Item fields: name (unique, shown on chips), weight 0–10, enabled, rare, say (sentence text),
+// one/many (hold phrasing), hold (move takes a target hold), foot (foot-only hold), kind (static|dynamic|footwork).
+const SCHEMA_VERSION = 1;
+const DEFAULT_CONFIG = {
+  spice: 'medium',
+  categories: [
+    { id: 'holds', label: 'Hold types', role: 'holds', min: 1, max: 2, items: [
+      { name: 'Crimp', weight: 6 }, { name: 'Sloper', weight: 5 }, { name: 'Pinch', weight: 5, many: 'pinches' },
+      { name: 'Edge/rail', weight: 4, one: 'an edge', many: 'edges' },
+      { name: 'Sidepull', weight: 4 }, { name: 'Undercling', weight: 4 }, { name: 'Pocket', weight: 2 },
+      { name: 'Mono', weight: 1, rare: true, one: 'a mono', many: 'monos' },
+      { name: 'Jug', weight: 2 },
+      { name: 'Volume', weight: 1, many: 'volumes' },
+      { name: 'Micro feet', weight: 2, foot: true, one: 'a jib', many: 'micro feet' } ] },
+    { id: 'qualities', label: 'Movement quality', role: 'qualities', min: 0, max: 2, items: [
+      { name: 'Tension', weight: 6, say: 'body tension' }, { name: 'Compression', weight: 5, say: 'compression' },
+      { name: 'Lock-off', weight: 4, say: 'lock-offs' }, { name: 'Power', weight: 4, say: 'explosive power' },
+      { name: 'Coordination', weight: 3, say: 'coordination' }, { name: 'Precision', weight: 4, say: 'precise hands and feet' },
+      { name: 'Hip mobility', weight: 3, say: 'hip mobility' }, { name: 'Body positioning', weight: 4, say: 'body positioning' },
+      { name: 'Core control', weight: 3, say: 'stopping the swing' }, { name: 'Power endurance', weight: 2, say: 'power endurance over 10+ moves' } ] },
+    { id: 'moves', label: 'Key moves', role: 'moves', min: 1, max: 2, items: [
+      { name: 'Deadpoint, vertical', weight: 6, kind: 'dynamic', hold: true, say: 'a big vertical deadpoint' },
+      { name: 'Deadpoint, lateral', weight: 5, kind: 'dynamic', hold: true, say: 'a lateral deadpoint' },
+      { name: 'Dyno', weight: 3, kind: 'dynamic', hold: true, say: 'a dyno' },
+      { name: 'Cut loose', weight: 4, kind: 'dynamic', say: 'a cut loose you have to catch' },
+      { name: 'Pogo', weight: 4, kind: 'dynamic', hold: true, say: 'a pogo' },
+      { name: 'Double clutch', weight: 1, kind: 'dynamic', rare: true, say: 'a two-hand double clutch' },
+      { name: 'Bump', weight: 3, kind: 'dynamic', say: 'a bump with the same hand' },
+      { name: 'Paddle', weight: 1, kind: 'dynamic', rare: true, say: 'a paddle (double tap)' },
+      { name: 'Campus move', weight: 2, kind: 'dynamic', say: 'a feet-off campus move' },
+      { name: 'Gaston', weight: 5, kind: 'static', say: 'a gaston' },
+      { name: 'Cross-through', weight: 4, kind: 'static', say: 'a cross-through' },
+      { name: 'Match', weight: 2, kind: 'static', say: 'a hard match' },
+      { name: 'Iron cross', weight: 2, kind: 'static', say: 'an iron cross' },
+      { name: 'Undercling high step', weight: 2, kind: 'static', say: 'an undercling into a high step' },
+      { name: 'Mantle', weight: 2, kind: 'static', say: 'a mantle' },
+      { name: 'Rose move', weight: 1, kind: 'static', rare: true, say: 'a rose move' },
+      { name: 'Heel hook', weight: 6, kind: 'footwork', say: 'a heel hook' },
+      { name: 'Toe hook', weight: 5, kind: 'footwork', say: 'a toe hook' },
+      { name: 'Bicycle', weight: 2, kind: 'footwork', say: 'a toe-and-heel bicycle' },
+      { name: 'Drop knee', weight: 5, kind: 'footwork', say: 'a drop knee' },
+      { name: 'Flag', weight: 3, kind: 'footwork', say: 'a flag' },
+      { name: 'Back-step', weight: 3, kind: 'footwork', say: 'a back-step' },
+      { name: 'High foot', weight: 3, kind: 'footwork', say: 'a high-foot rock-over' },
+      { name: 'Hand-foot match', weight: 2, kind: 'footwork', say: 'a hand-foot match' },
+      { name: 'Smear', weight: 2, kind: 'footwork', say: 'a committing smear' },
+      { name: 'Knee bar', weight: 1, kind: 'footwork', rare: true, say: 'a knee bar' },
+      { name: 'Heel-toe cam', weight: 1, kind: 'footwork', rare: true, say: 'a heel-toe cam' } ] },
+    { id: 'scale', label: 'Scale', role: 'scale', min: 0, max: 1, items: [
+      { name: 'Big moves', weight: 3, say: 'Make the moves big and spanning.' },
+      { name: 'Compact', weight: 3, say: 'Keep it compact and scrunched.' },
+      { name: 'One big crux', weight: 3, say: 'One big crux move, the rest small.' } ] },
+    { id: 'line', label: 'Line shape', role: 'line', min: 0, max: 1, items: [
+      { name: 'Straight up', weight: 3, say: 'straight-up' }, { name: 'Diagonal', weight: 3, say: 'diagonal' },
+      { name: 'Traverse', weight: 2, say: 'traversing' }, { name: 'Zig-zag', weight: 2, say: 'zig-zag' } ] },
+    { id: 'twist', label: 'Twist', role: 'twist', min: 0, max: 1, free: true, items: [
+      { name: 'Feet follow hands', weight: 2, say: 'feet follow hands' },
+      { name: 'Max 5 moves', weight: 2, say: 'no more than 5 hand moves' },
+      { name: 'No matching', weight: 2, say: 'no matching' },
+      { name: 'Use a hold twice', weight: 1, say: 'use one hold twice, a different way each time' },
+      { name: 'Sit start', weight: 2, say: 'sit start' },
+      { name: 'No jugs', weight: 1, say: 'finish on a sloper or pinch, no jugs' },
+      { name: 'Foot-first move', weight: 1, say: 'include a move where the foot goes first' },
+      { name: 'Footless sequence', weight: 1, say: 'two or more footless moves in a row' } ] }
+  ],
+  complexity: {
+    maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1, rareChance: 0.1, coherenceBoost: 2,
+    optionalCategoryChance: { qualities: 0.6, scale: 0.35, line: 0.3, twist: 0.12 }
+  },
+  // Pairs that never appear together.
+  excludes: [['Compact', 'Dyno'], ['Compact', 'Iron cross'], ['Compact', 'Big moves'], ['Jug', 'No jugs'],
+    ['Power endurance', 'Max 5 moves'], ['Campus move', 'Feet follow hands'], ['Micro feet', 'Footless sequence']],
+  // Rolling the key boosts the listed items (and vice versa) by coherenceBoost.
+  affinities: {
+    'Sloper': ['Compression', 'Tension', 'Heel hook'], 'Crimp': ['Lock-off', 'Precision', 'Deadpoint, vertical'],
+    'Pinch': ['Compression', 'Toe hook'], 'Undercling': ['High foot', 'Lock-off'], 'Pogo': ['Power', 'Coordination'],
+    'Gaston': ['Body positioning', 'Tension'], 'Dyno': ['Coordination', 'Big moves'], 'Cut loose': ['Core control', 'Toe hook'],
+    'Drop knee': ['Hip mobility', 'Sidepull'], 'Heel hook': ['Tension'], 'Micro feet': ['Precision', 'Tension']
+  },
+  // Hand-picked sequences for combo prompts: "A, then B".
+  combos: [
+    { a: 'Cut loose', b: 'Toe hook', weight: 3 }, { a: 'Heel hook', b: 'Deadpoint, vertical', weight: 3 },
+    { a: 'Drop knee', b: 'Deadpoint, lateral', weight: 2 }, { a: 'Gaston', b: 'Pogo', weight: 2 },
+    { a: 'Heel hook', b: 'Dyno', weight: 1 }, { a: 'Toe hook', b: 'Cross-through', weight: 1 }
+  ]
+};
+const SPICE_PRESETS = {
+  mild:   { maxAttributes: 3, extraPickChance: 0.1,  comboChance: 0.04, rareChance: 0.05, optionalCategoryChance: { qualities: 0.4, scale: 0.15, line: 0.15, twist: 0.04 } },
+  medium: { maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1,  rareChance: 0.1,  optionalCategoryChance: { qualities: 0.6, scale: 0.35, line: 0.3,  twist: 0.12 } },
+  spicy:  { maxAttributes: 6, extraPickChance: 0.45, comboChance: 0.3,  rareChance: 0.25, optionalCategoryChance: { qualities: 0.8, scale: 0.6,  line: 0.5,  twist: 0.3 } }
+};
+const ROLES = ['holds', 'qualities', 'moves', 'scale', 'line', 'twist', 'extra'];
+const KINDS = ['static', 'dynamic', 'footwork'];
+const LIMITS = { items: 60, cats: 20, combos: 50, excludes: 200, history: 10, name: 40, say: 80 };
+const DEFAULT_OPTIONAL_CHANCE = 0.3;
+
+// ===== 2. RNG AND SAMPLING =====
+const Rand = (() => {
+  const seeded = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const randInt = (min, max, rng = Math.random) => min + Math.floor(rng() * (max - min + 1));
+  // items: [{ w, ... }]. Returns index, or -1 if nothing has positive weight.
+  const weightedIndex = (items, rng = Math.random) => {
+    const total = items.reduce((s, x) => s + (x.w > 0 ? x.w : 0), 0);
+    if (total <= 0) return -1;
+    let r = rng() * total;
+    for (let i = 0; i < items.length; i++) { if (items[i].w > 0) { r -= items[i].w; if (r < 0) return i; } }
+    return items.length - 1;
+  };
+  const weightedPick = (items, rng) => { const i = weightedIndex(items, rng); return i < 0 ? null : items[i]; };
+  const sampleWithoutReplacement = (items, n, rng) => {
+    const pool = items.slice(), out = [];
+    while (out.length < n) { const i = weightedIndex(pool, rng); if (i < 0) break; out.push(pool.splice(i, 1)[0]); }
+    return out;
+  };
+  return { seeded, randInt, weightedIndex, weightedPick, sampleWithoutReplacement };
+})();
+
+// ===== 3. GENERATOR =====
+// Pure. generate(config, { locks, prev }, rng) -> prompt { picks: { catId: [pick] }, combo, at }
+// pick = { cat, name, text, target? }
+const Gen = (() => {
+  const lower = s => s.toLowerCase();
+  const art = s => (/^[aeiou]/i.test(s) ? 'an ' : 'a ');
+  const holdOne = it => it.one || art(it.name) + lower(it.name);
+  const holdMany = it => it.many || lower(it.name) + 's';
+  const textFor = (cat, it) => cat.role === 'holds' ? holdMany(it) : (it.say || lower(it.name));
+  const usable = it => it.enabled && it.weight > 0;
+  const findItem = (config, name) => { for (const c of config.categories) { const it = c.items.find(x => x.name === name); if (it) return { cat: c, it }; } return null; };
+  const excluded = (config, name, chosen) => config.excludes.some(([a, b]) => (a === name && chosen.has(b)) || (b === name && chosen.has(a)));
+  const boostOf = (config, name, chosen) => {
+    let m = 1; const f = config.complexity.coherenceBoost;
+    for (const c of chosen) { if ((config.affinities[c] || []).includes(name) || (config.affinities[name] || []).includes(c)) m *= f; }
+    return Math.min(m, 25);
+  };
+  const isRequired = c => c.enabled && c.min > 0;
+
+  function makePick(cat, it) { return { cat: cat.id, name: it.name, text: textFor(cat, it) }; }
+
+  function resolveTargets(config, picks, rng) {
+    const holdCat = config.categories.find(c => c.role === 'holds' && c.enabled);
+    const holdItems = holdCat ? holdCat.items.filter(x => usable(x) && !x.foot) : [];
+    const rolled = (picks[holdCat?.id] || []).map(p => holdItems.find(x => x.name === p.name)).filter(Boolean);
+    for (const c of config.categories) {
+      if (c.role !== 'moves') continue;
+      for (const p of picks[c.id] || []) {
+        const it = c.items.find(x => x.name === p.name);
+        if (!it || !it.hold) { delete p.target; continue; }
+        if (p.target) continue; // locked picks keep their target
+        const h = rolled.length ? rolled[Rand.randInt(0, rolled.length - 1, rng)] : Rand.weightedPick(holdItems.map(x => ({ ...x, w: x.weight })), rng);
+        if (h) p.target = holdOne(h);
+      }
+    }
+  }
+
+  function curatedCombo(config, chosen, rng) {
+    const ok = config.combos.map(cb => {
+      const A = findItem(config, cb.a), B = findItem(config, cb.b);
+      const fine = A && B && usable(A.it) && usable(B.it) && A.cat.enabled && A.cat === B.cat && !excluded(config, cb.a, chosen) && !excluded(config, cb.b, chosen);
+      return fine ? { ...cb, w: cb.weight, cat: A.cat, A: A.it, B: B.it } : null;
+    }).filter(Boolean);
+    return Rand.weightedPick(ok, rng);
+  }
+
+  function generate(config, opts = {}, rng = Math.random) {
+    const cx = config.complexity, locks = opts.locks || [], prev = opts.prev;
+    const rareOn = rng() < cx.rareChance;
+    let combo = rng() < cx.comboChance;
+    const picks = {}, chosen = new Set();
+    let total = 0;
+    const cats = config.categories.filter(c => c.enabled);
+    // Locked picks first, so excludes and affinities account for them.
+    const lockedBy = {};
+    for (const l of locks) {
+      const c = cats.find(x => x.id === l.cat); const it = c && c.items.find(x => x.name === l.name);
+      if (!it || !it.enabled) continue;
+      const old = prev && (prev.picks[c.id] || []).find(p => p.name === it.name);
+      (lockedBy[c.id] = lockedBy[c.id] || []).push(old ? { ...old } : makePick(c, it));
+      chosen.add(it.name);
+    }
+    cats.forEach((c, ci) => {
+      const locked = lockedBy[c.id] || [];
+      const pool = () => c.items.filter(it => usable(it) && (!it.rare || rareOn) && !chosen.has(it.name) && !excluded(config, it.name, chosen));
+      let count;
+      if (c.min > 0) count = c.min;
+      else count = (locked.length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
+      if (count > 0) while (count < c.max && rng() < cx.extraPickChance) count++;
+      const wantsCombo = combo && c.role === 'moves' && c.max >= 2;
+      if (wantsCombo) count = Math.max(count, 2);
+      if (!c.free) {
+        const reserved = cats.slice(ci + 1).filter(x => isRequired(x) && !x.free).reduce((s, x) => s + x.min, 0);
+        const room = Math.max(c.min, cx.maxAttributes - total - reserved);
+        count = Math.min(count, room);
+      }
+      count = Math.max(count, locked.length);
+      let out = locked.slice();
+      if (wantsCombo && out.length === 0 && count >= 2 && rng() < 0.5) {
+        const cb = curatedCombo(config, chosen, rng);
+        if (cb && cb.cat === c) { out = [makePick(c, cb.A), makePick(c, cb.B)]; chosen.add(cb.a); chosen.add(cb.b); }
+      }
+      while (out.length < count) {
+        let p = pool();
+        // Combo: second move contrasts with the first (static / dynamic / footwork).
+        if (wantsCombo && out.length === 1) {
+          const k = c.items.find(x => x.name === out[0].name)?.kind;
+          const diff = p.filter(x => x.kind !== k); if (diff.length) p = diff;
+        }
+        const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.name, chosen) })), rng);
+        if (!it) break;
+        out.push(makePick(c, it)); chosen.add(it.name);
+      }
+      if (wantsCombo && out.length < 2) combo = false;
+      if (out.length) { picks[c.id] = out; if (!c.free) total += out.length; }
+    });
+    if (!cats.some(c => c.role === 'moves' && (picks[c.id] || []).length >= 2)) combo = false;
+    resolveTargets(config, picks, rng);
+    return { picks, combo, at: Date.now() };
+  }
+
+  // Replace one pick in a category with a fresh weighted pick. Returns null if nothing else fits.
+  function rerollOne(config, prompt, catId, idx, rng = Math.random) {
+    const c = config.categories.find(x => x.id === catId); if (!c) return null;
+    const chosen = new Set(Object.values(prompt.picks).flat().map(p => p.name));
+    const cur = prompt.picks[catId]?.[idx]; if (!cur) return null;
+    chosen.delete(cur.name);
+    const p = c.items.filter(it => usable(it) && it.name !== cur.name && !chosen.has(it.name) && !excluded(config, it.name, chosen));
+    const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.name, chosen) })), rng);
+    if (!it) return null;
+    const next = JSON.parse(JSON.stringify(prompt));
+    next.picks[catId][idx] = makePick(c, it);
+    resolveTargets(config, next.picks, rng);
+    return next;
+  }
+  return { generate, rerollOne, findItem, usable };
+})();
+
+// ===== 4. FORMATTER =====
+// Pure. Prompt -> sentence segments [{ t, k? }] and chip data.
+const Fmt = (() => {
+  const join = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const moveText = p => p.target ? `${p.text} to ${p.target}` : p.text;
+  function byRole(config, prompt) {
+    const r = {};
+    for (const c of config.categories) { const ps = prompt.picks[c.id]; if (ps && ps.length) (r[c.role] = r[c.role] || []).push(...ps); }
+    for (const [id, ps] of Object.entries(prompt.picks)) { if (!config.categories.some(c => c.id === id) && ps.length) (r.extra = r.extra || []).push(...ps); }
+    return r;
+  }
+  function toSentence(config, prompt) {
+    const r = byRole(config, prompt), seg = [], add = (t, k) => seg.push(k ? { t, k } : { t });
+    const list = (ps, k, f = p => p.text, sep) => ps.forEach((p, i) => {
+      if (i) add(sep ? sep : (i === ps.length - 1 ? ' and ' : ', '));
+      add(f(p), k);
+    });
+    const line = r.line?.[0];
+    if (line) { add('Set ' + (/^[aeiou]/i.test(line.text) ? 'an ' : 'a ')); add(line.text, 'line'); add(' climb'); }
+    else add('Set a climb');
+    if (r.holds) { add(' on '); list(r.holds, 'holds'); }
+    if (r.qualities) { add(' that tests '); list(r.qualities, 'qualities'); }
+    if (r.moves) { add(r.qualities ? ', with ' : ' with '); list(r.moves, 'moves', moveText, prompt.combo && r.moves.length === 2 ? ', then ' : null); }
+    add('.');
+    const extra = [];
+    if (r.scale) extra.push({ k: 'scale', t: r.scale.map(p => p.text).join(' ') });
+    if (r.twist) extra.push({ k: 'twist', t: 'Twist: ' + join(r.twist.map(p => p.text)) + '.' });
+    if (r.extra) extra.push({ k: 'extra', t: 'Also: ' + join(r.extra.map(p => p.text)) + '.' });
+    return { seg, extra: extra.map(e => ({ ...e, t: cap(e.t) })) };
+  }
+  const toText = (config, prompt) => { const s = toSentence(config, prompt); return [s.seg.map(x => x.t).join(''), ...s.extra.map(e => e.t)].join(' '); };
+  function toChips(config, prompt, locks = []) {
+    const out = [];
+    for (const [id, ps] of Object.entries(prompt.picks)) {
+      const c = config.categories.find(x => x.id === id);
+      ps.forEach((p, i) => out.push({ cat: id, idx: i, role: c ? c.role : 'extra', catLabel: c ? c.label : id,
+        label: p.target ? `${p.name} → ${p.target.replace(/^an? /, '')}` : p.name,
+        locked: locks.some(l => l.cat === id && l.name === p.name) }));
+    }
+    return out;
+  }
+  return { toSentence, toText, toChips };
+})();
+
+// ===== 5. VALIDATION =====
+// Pure. Repairs rather than rejects; every repair is reported in errors[].
+const Valid = (() => {
+  const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+  const clampNumber = (v, lo, hi, step) => { if (typeof v !== 'number' || !Number.isFinite(v)) return null; let n = Math.min(hi, Math.max(lo, v)); if (step) n = Math.round(n / step) * step; return +n.toFixed(4); };
+  const cleanString = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max) : '';
+  const cleanId = v => typeof v === 'string' && /^[a-z0-9-]{1,24}$/.test(v) ? v : '';
+  const bool = (v, def, errs, where) => { if (v === undefined) return def; if (typeof v === 'boolean') return v; errs.push(`${where}: not true/false, used ${def}`); return def; };
+  const num = (v, lo, hi, step, def, errs, where) => {
+    if (v === undefined) return def;
+    const n = clampNumber(v, lo, hi, step);
+    if (n === null) { errs.push(`${where}: not a number, used ${def}`); return def; }
+    if (n !== v) errs.push(`${where}: ${String(v).slice(0, 12)} adjusted to ${n}`);
+    return n;
+  };
+
+  function validateItem(raw, where, errs) {
+    if (!isPlainObject(raw)) { errs.push(`${where}: dropped an item that was not an object`); return null; }
+    const name = cleanString(raw.name, LIMITS.name);
+    if (!name) { errs.push(`${where}: dropped an item with no name`); return null; }
+    if (typeof raw.name === 'string' && raw.name.trim() !== name) errs.push(`${where}: shortened or cleaned name "${name}"`);
+    const w = `${where} › ${name}`;
+    const it = { name, weight: num(raw.weight, 0, 10, 0.5, 3, errs, `${w} weight`), enabled: bool(raw.enabled, true, errs, `${w} enabled`) };
+    for (const f of ['rare', 'hold', 'foot', 'custom']) { const b = bool(raw[f], false, errs, `${w} ${f}`); if (b) it[f] = true; }
+    if (raw.kind !== undefined) { if (KINDS.includes(raw.kind)) it.kind = raw.kind; else { it.kind = 'static'; errs.push(`${w}: unknown kind, used static`); } }
+    for (const [f, max] of [['say', LIMITS.say], ['one', LIMITS.name], ['many', LIMITS.say]]) { const s = cleanString(raw[f], max); if (s) it[f] = s; }
+    return it;
+  }
+
+  function validateCategory(raw, i, errs, seenIds) {
+    if (!isPlainObject(raw)) { errs.push(`Category ${i + 1}: dropped, not an object`); return null; }
+    const id = cleanId(raw.id);
+    if (!id || seenIds.has(id)) { errs.push(`Category ${i + 1}: dropped, missing or duplicate id`); return null; }
+    seenIds.add(id);
+    const label = cleanString(raw.label, LIMITS.name) || id;
+    const role = ROLES.includes(raw.role) ? raw.role : (errs.push(`${label}: unknown role, used extra`), 'extra');
+    let items = Array.isArray(raw.items) ? raw.items : (errs.push(`${label}: items missing`), []);
+    if (items.length > LIMITS.items) { errs.push(`${label}: kept the first ${LIMITS.items} items`); items = items.slice(0, LIMITS.items); }
+    const seen = new Set(), clean = [];
+    items.forEach(r => { const it = validateItem(r, label, errs); if (!it) return; const k = it.name.toLowerCase(); if (seen.has(k)) { errs.push(`${label}: dropped duplicate "${it.name}"`); return; } seen.add(k); clean.push(it); });
+    const n = clean.length;
+    let min = Number.isInteger(raw.min) ? raw.min : (raw.min !== undefined && errs.push(`${label}: min not a whole number`), 0);
+    let max = Number.isInteger(raw.max) ? raw.max : (raw.max !== undefined && errs.push(`${label}: max not a whole number`), 1);
+    if (min > max) { [min, max] = [max, min]; errs.push(`${label}: min was above max, swapped`); }
+    const cmin = Math.max(0, Math.min(min, n)), cmax = Math.max(0, Math.min(max, n));
+    if (cmin !== min || cmax !== max) errs.push(`${label}: picks limited to 0–${n}`);
+    return { id, label, role, min: cmin, max: Math.max(cmin, cmax), enabled: bool(raw.enabled, true, errs, `${label} enabled`), free: bool(raw.free, false, errs, `${label} free`), items: clean };
+  }
+
+  function validateConfig(raw) {
+    const errs = [], warnings = [];
+    if (!isPlainObject(raw)) return { config: validateConfig(DEFAULT_CONFIG).config, errors: ['Settings were unreadable, defaults restored'], warnings };
+    let cats = Array.isArray(raw.categories) ? raw.categories : [];
+    if (cats.length > LIMITS.cats) { errs.push(`Kept the first ${LIMITS.cats} categories`); cats = cats.slice(0, LIMITS.cats); }
+    const seenIds = new Set();
+    const categories = cats.map((c, i) => validateCategory(c, i, errs, seenIds)).filter(Boolean);
+    if (!categories.length) { errs.push('No usable categories, defaults restored'); return { config: validateConfig(DEFAULT_CONFIG).config, errors: errs, warnings }; }
+    const names = new Set(categories.flatMap(c => c.items.map(it => it.name)));
+    const moveNames = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.name)));
+    const rc = isPlainObject(raw.complexity) ? raw.complexity : (errs.push('Odds missing, defaults used'), {});
+    const dc = DEFAULT_CONFIG.complexity;
+    const oc = isPlainObject(rc.optionalCategoryChance) ? rc.optionalCategoryChance : {};
+    const optionalCategoryChance = {};
+    for (const c of categories) { if (oc[c.id] !== undefined) optionalCategoryChance[c.id] = num(oc[c.id], 0, 1, 0.01, DEFAULT_OPTIONAL_CHANCE, errs, `${c.label} chance`); }
+    const complexity = {
+      maxAttributes: num(rc.maxAttributes, 1, 8, 1, dc.maxAttributes, errs, 'Max attributes'),
+      extraPickChance: num(rc.extraPickChance, 0, 1, 0.01, dc.extraPickChance, errs, 'Extra pick chance'),
+      comboChance: num(rc.comboChance, 0, 1, 0.01, dc.comboChance, errs, 'Combo chance'),
+      rareChance: num(rc.rareChance, 0, 1, 0.01, dc.rareChance, errs, 'Rare chance'),
+      coherenceBoost: num(rc.coherenceBoost, 1, 5, 0.5, dc.coherenceBoost, errs, 'Coherence boost'),
+      optionalCategoryChance
+    };
+    const spice = ['mild', 'medium', 'spicy', 'custom'].includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
+    const pair = (a, b) => typeof a === 'string' && typeof b === 'string' && names.has(a) && names.has(b) && a !== b;
+    let ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
+    const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1]));
+    if (excludes.length !== ex.length) errs.push(`Dropped ${ex.length - excludes.length} exclude rule(s) naming missing items`);
+    const affinities = {}; let dropped = 0;
+    if (isPlainObject(raw.affinities)) for (const [k, v] of Object.entries(raw.affinities)) {
+      if (!names.has(k) || !Array.isArray(v)) { dropped++; continue; }
+      const ok = v.filter(x => typeof x === 'string' && names.has(x) && x !== k).slice(0, 20); dropped += v.length - ok.length;
+      if (ok.length) affinities[k] = ok;
+    }
+    if (dropped) errs.push(`Dropped ${dropped} affinity link(s) naming missing items`);
+    let cb = Array.isArray(raw.combos) ? raw.combos : [];
+    if (cb.length > LIMITS.combos) { errs.push(`Kept the first ${LIMITS.combos} combos`); cb = cb.slice(0, LIMITS.combos); }
+    const combos = cb.filter(x => isPlainObject(x) && moveNames.has(x.a) && moveNames.has(x.b) && x.a !== x.b)
+      .map(x => ({ a: x.a, b: x.b, weight: clampNumber(x.weight, 0, 10, 0.5) ?? 1 }));
+    if (combos.length !== cb.length) errs.push(`Dropped ${cb.length - combos.length} combo(s) naming missing moves`);
+    for (const c of categories) {
+      if (c.enabled && c.min > 0 && !c.items.some(it => it.enabled && it.weight > 0 && !it.rare))
+        warnings.push(`${c.label} needs at least one pick but has no enabled item with weight above 0, so it will be skipped.`);
+    }
+    return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings };
+  }
+
+  function validatePick(p, where, errs) {
+    if (!isPlainObject(p)) return null;
+    const cat = cleanId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, 120);
+    if (!cat || !name || !text) return null;
+    const out = { cat, name, text };
+    const t = cleanString(p.target, LIMITS.name); if (t) out.target = t;
+    return out;
+  }
+  function validateHistory(raw) {
+    const errs = [];
+    if (raw === undefined) return { history: [], errors: errs };
+    if (!Array.isArray(raw)) return { history: [], errors: ['History unreadable, cleared'] };
+    const history = [];
+    for (const e of raw.slice(0, LIMITS.history)) {
+      if (!isPlainObject(e) || !isPlainObject(e.picks) || typeof e.at !== 'number' || !Number.isFinite(e.at)) { errs.push('Dropped a damaged history entry'); continue; }
+      const picks = {}; let bad = false;
+      for (const [k, v] of Object.entries(e.picks).slice(0, LIMITS.cats)) {
+        if (!cleanId(k) || !Array.isArray(v)) { bad = true; continue; }
+        const ps = v.slice(0, 10).map(p => validatePick(p)).filter(p => p && p.cat === k);
+        if (ps.length !== v.length) bad = true;
+        if (ps.length) picks[k] = ps;
+      }
+      if (bad) errs.push('Repaired a history entry');
+      if (Object.keys(picks).length) history.push({ picks, combo: e.combo === true, at: e.at });
+    }
+    return { history, errors: errs };
+  }
+  function validateLocks(raw, config, current) {
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(0, 30).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.name === l.name))
+      && (!current || (current.picks[l.cat] || []).some(p => p.name === l.name))).map(l => ({ cat: l.cat, name: l.name }));
+  }
+  return { validateConfig, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject };
+})();
+
+// ===== 6. STORAGE =====
+// The only code that touches localStorage. Loads always pass through Valid; saves validate first.
+const Store = (() => {
+  const K = { config: 'sprayPrompt.config', state: 'sprayPrompt.state', backup: 'sprayPrompt.config_corrupt_backup' };
+  const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+  const migrate = (version, cfg) => version === 0 ? cfg : cfg; // v0 = bare config with no envelope
+  function mergeWithDefaults(cfg) {
+    const d = Valid.validateConfig(DEFAULT_CONFIG).config;
+    for (const dc of d.categories) {
+      const c = cfg.categories.find(x => x.id === dc.id);
+      if (!c) { if (cfg.categories.length < LIMITS.cats) cfg.categories.push(dc); continue; }
+      for (const it of dc.items) if (!c.items.some(x => x.name.toLowerCase() === it.name.toLowerCase()) && c.items.length < LIMITS.items) c.items.push(it);
+    }
+    const key = e => e.join('|');
+    const ex = new Set(cfg.excludes.map(key)); d.excludes.forEach(e => { if (!ex.has(key(e))) cfg.excludes.push(e); });
+    for (const [k, v] of Object.entries(d.affinities)) cfg.affinities[k] = [...new Set([...(cfg.affinities[k] || []), ...v])];
+    const cb = new Set(cfg.combos.map(x => x.a + '|' + x.b)); d.combos.forEach(x => { if (!cb.has(x.a + '|' + x.b)) cfg.combos.push(x); });
+    for (const [k, v] of Object.entries(d.complexity.optionalCategoryChance)) if (cfg.complexity.optionalCategoryChance[k] === undefined) cfg.complexity.optionalCategoryChance[k] = v;
+    return Valid.validateConfig(cfg); // merged result is re-validated (limits, references)
+  }
+  function loadConfig() {
+    const raw = get(K.config);
+    if (raw === null) return { ...mergeWithDefaults(Valid.validateConfig(DEFAULT_CONFIG).config), errors: [] };
+    let parsed = null, cfg = null, note = null;
+    try { parsed = JSON.parse(raw); } catch { note = 'Saved settings were not valid JSON'; }
+    if (parsed && Valid.isPlainObject(parsed)) {
+      if (parsed.schemaVersion === SCHEMA_VERSION) cfg = parsed.config;
+      else if (parsed.schemaVersion === undefined && Array.isArray(parsed.categories)) cfg = migrate(0, parsed);
+      else note = `Saved settings came from an unknown version (${String(parsed.schemaVersion).slice(0, 8)})`;
+    } else if (!note) note = 'Saved settings had the wrong shape';
+    if (note) { set(K.backup, raw.slice(0, 200000)); const r = mergeWithDefaults(Valid.validateConfig(DEFAULT_CONFIG).config); return { ...r, errors: [note + '. Defaults restored; the old copy was kept as a backup.'] }; }
+    const v = Valid.validateConfig(cfg), m = mergeWithDefaults(v.config);
+    return { config: m.config, errors: v.errors.concat(m.errors), warnings: m.warnings };
+  }
+  function saveConfig(cfg) {
+    const v = Valid.validateConfig(cfg);
+    if (v.errors.length) return false; // never write a shape that needed repair
+    return set(K.config, JSON.stringify({ schemaVersion: SCHEMA_VERSION, config: v.config }));
+  }
+  function loadState(config) {
+    let raw = null; try { raw = JSON.parse(get(K.state) || 'null'); } catch { raw = null; }
+    const r = Valid.isPlainObject(raw) ? raw : {};
+    const h = Valid.validateHistory(r.history);
+    return { history: h.history, locks: Valid.validateLocks(r.locks, config, h.history[0]), errors: h.errors };
+  }
+  function saveState(history, locks) { set(K.state, JSON.stringify({ history: history.slice(0, LIMITS.history), locks })); }
+  const pushHistory = (history, p) => [p, ...history].slice(0, LIMITS.history);
+  function reset() { try { localStorage.removeItem(K.config); } catch {} }
+  return { loadConfig, saveConfig, loadState, saveState, pushHistory, mergeWithDefaults, reset, K };
+})();
+
+// ===== 7. STATE =====
+// The only mutable app state. setState saves and re-renders.
+const state = { config: null, current: null, locks: [], history: [], notices: [], warnings: [], view: 'main' };
+function setState(patch, opts = {}) {
+  Object.assign(state, patch);
+  if ('config' in patch) {
+    const v = Valid.validateConfig(state.config);
+    state.config = v.config; state.warnings = v.warnings;
+    state.locks = Valid.validateLocks(state.locks, state.config, state.current);
+    Store.saveConfig(state.config);
+  }
+  if ('history' in patch || 'locks' in patch || 'current' in patch) Store.saveState(state.history, state.locks);
+  if (opts.render !== false) Render.all(opts);
+}
+
+// ===== 8. RENDER =====
+// Reads state, writes the DOM. Text goes in through textContent only.
+const Render = (() => {
+  const $ = id => document.getElementById(id);
+  const el = (tag, attrs = {}, kids = []) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) { if (k === 'text') e.textContent = v; else if (k === 'class') e.className = v; else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v); }
+    for (const k of [].concat(kids)) if (k) e.append(k);
+    return e;
+  };
+  const lockSvg = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-label', 'locked'); s.innerHTML = '<rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/>'; return s; };
+  const darkText = role => role === 'moves' || role === 'scale';
+
+  function prompt(animate) {
+    const say = $('say'), chips = $('chips'), p = state.current;
+    say.replaceChildren(); chips.replaceChildren();
+    if (!p || !Object.keys(p.picks).length) { say.textContent = 'Nothing to roll: turn on a category in Settings.'; return; }
+    const s = Fmt.toSentence(state.config, p);
+    for (const x of s.seg) say.append(x.k ? el('b', { class: 'k-' + x.k, text: x.t }) : document.createTextNode(x.t));
+    for (const e of s.extra) say.append(el('span', { class: 'extra', text: e.t }));
+    for (const c of Fmt.toChips(state.config, p, state.locks))
+      chips.append(el('li', { class: `chip k-${c.role}${darkText(c.role) ? ' dark' : ''}`, title: c.catLabel }, [c.locked ? lockSvg() : null, document.createTextNode(c.label)]));
+    if (animate) { const t = $('tag'); t.classList.remove('drop'); void t.offsetWidth; t.classList.add('drop'); }
+  }
+
+  function tweak() {
+    const rows = $('tweakRows'); rows.replaceChildren();
+    if (state.current) for (const c of Fmt.toChips(state.config, state.current, state.locks)) {
+      rows.append(el('div', { class: 'row k-' + c.role }, [
+        el('span', { class: 'dot' }),
+        el('span', { class: 'nm' }, [document.createTextNode(c.label), el('span', { class: 'cat', text: c.catLabel })]),
+        el('button', { class: 'btn', 'data-act': 'lock', 'data-cat': c.cat, 'data-idx': c.idx, 'aria-pressed': String(c.locked), text: c.locked ? 'Locked' : 'Lock' }),
+        el('button', { class: 'btn', 'data-act': 'reroll', 'data-cat': c.cat, 'data-idx': c.idx, text: 'Re-roll' })]));
+    }
+    const h = $('history'); h.replaceChildren();
+    if (state.history.length < 2) h.append(el('p', { class: 'muted', text: 'Earlier prompts will show up here.' }));
+    state.history.slice(1).forEach((p, i) => {
+      const d = new Date(p.at);
+      h.append(el('button', { class: 'hist', 'data-act': 'restore', 'data-idx': i + 1 }, [
+        el('time', { text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }), document.createTextNode(Fmt.toText(state.config, p))]));
+    });
+  }
+
+  function field(id, label, value, min, max, step, path) {
+    return el('div', { class: 'fld' }, [el('label', { for: id, text: label }),
+      el('input', { type: 'number', id, value, min, max, step, inputmode: 'decimal', 'data-act': 'cx', 'data-path': path }),
+      el('span', { class: 'err', id: id + '-err', role: 'alert' })]);
+  }
+
+  function settings() {
+    const cfg = state.config, cx = cfg.complexity;
+    const n = $('notices'); n.replaceChildren();
+    if (state.notices.length) n.append(el('div', { class: 'note' }, [el('strong', { text: 'Some saved settings were repaired' }),
+      el('ul', {}, state.notices.slice(0, 8).map(t => el('li', { text: t }))), el('button', { class: 'btn', 'data-act': 'dismiss', text: 'Dismiss' })]));
+    for (const w of state.warnings) n.append(el('div', { class: 'note', text: w }));
+    const sp = $('spice'); sp.replaceChildren();
+    for (const k of ['mild', 'medium', 'spicy']) sp.append(el('button', { class: 'btn', 'data-act': 'spice', 'data-v': k, 'aria-pressed': String(cfg.spice === k), text: k[0].toUpperCase() + k.slice(1) }));
+    if (cfg.spice === 'custom') sp.append(el('span', { class: 'muted', text: 'Custom odds (see Advanced)' }));
+    const a = $('advFields'); a.replaceChildren(
+      field('cx-max', 'Max attributes', cx.maxAttributes, 1, 8, 1, 'maxAttributes'),
+      field('cx-extra', 'Extra pick chance', cx.extraPickChance, 0, 1, 0.05, 'extraPickChance'),
+      field('cx-combo', 'Sequence chance', cx.comboChance, 0, 1, 0.05, 'comboChance'),
+      field('cx-rare', 'Rare item chance', cx.rareChance, 0, 1, 0.05, 'rareChance'),
+      field('cx-boost', 'Coherence boost', cx.coherenceBoost, 1, 5, 0.5, 'coherenceBoost'),
+      ...cfg.categories.filter(c => c.min === 0).map(c => field('cx-opt-' + c.id, `${c.label} appears`, cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE, 0, 1, 0.05, 'opt:' + c.id)));
+    const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => d.dataset.cat)); cats.replaceChildren();
+    for (const c of cfg.categories) {
+      const on = c.items.filter(i => i.enabled && i.weight > 0).length;
+      const body = el('div', {}, [
+        el('div', { class: 'grid2' }, [
+          el('label', { class: 'ck' }, [el('input', { type: 'checkbox', id: `cat-on-${c.id}`, checked: c.enabled, 'data-act': 'catOn', 'data-cat': c.id }), document.createTextNode('Use this category')]),
+          el('div', { class: 'fld' }, [el('label', { for: `cat-min-${c.id}`, text: 'Min picks' }), el('input', { type: 'number', id: `cat-min-${c.id}`, value: c.min, min: 0, max: c.items.length, step: 1, 'data-act': 'pick', 'data-f': 'min', 'data-cat': c.id }), el('span', { class: 'err', id: `cat-min-${c.id}-err` })]),
+          el('div', { class: 'fld' }, [el('label', { for: `cat-max-${c.id}`, text: 'Max picks' }), el('input', { type: 'number', id: `cat-max-${c.id}`, value: c.max, min: 0, max: c.items.length, step: 1, 'data-act': 'pick', 'data-f': 'max', 'data-cat': c.id }), el('span', { class: 'err', id: `cat-max-${c.id}-err` })])]),
+        ...c.items.map((it, i) => el('div', { class: 'row' }, [
+          el('input', { type: 'checkbox', id: `it-${c.id}-${i}`, checked: it.enabled, 'data-act': 'itemOn', 'data-cat': c.id, 'data-idx': i }),
+          el('label', { class: 'nm', for: `it-${c.id}-${i}` }, [document.createTextNode(it.name + ' '), it.rare ? el('span', { class: 'rare', text: 'rare' }) : null]),
+          el('input', { type: 'range', id: `w-${c.id}-${i}`, min: 0, max: 10, step: 0.5, value: it.weight, 'aria-label': `${it.name} weight`, 'data-act': 'weight', 'data-cat': c.id, 'data-idx': i }),
+          el('output', { id: `wo-${c.id}-${i}`, for: `w-${c.id}-${i}`, text: String(it.weight) }),
+          it.custom ? el('button', { class: 'btn', 'data-act': 'del', 'data-cat': c.id, 'data-idx': i, 'aria-label': `Remove ${it.name}`, text: 'Remove' }) : null])),
+        el('form', { class: 'row', 'data-act': 'add', 'data-cat': c.id }, [
+          el('input', { type: 'text', id: `add-${c.id}`, maxlength: LIMITS.name, placeholder: 'Add your own', 'aria-label': `New ${c.label} item` }),
+          el('button', { class: 'btn', type: 'submit', text: 'Add' }), el('span', { class: 'err', id: `add-${c.id}-err` })])]);
+      cats.append(el('details', { 'data-cat': c.id, open: open.has(c.id) }, [el('summary', { class: 'k-' + c.role }, [el('span', { class: 'dot' }), document.createTextNode(c.label), el('span', { class: 'muted', text: `${on} of ${c.items.length} on${c.enabled ? '' : ', off'}` })]), body]));
+    }
+  }
+
+  function views() { for (const v of ['tweak', 'settings']) $(v).hidden = state.view !== v; }
+  function all(opts = {}) { prompt(opts.animate); views(); if (state.view === 'tweak') tweak(); if (state.view === 'settings' && opts.settings !== false) settings(); }
+  return { all, prompt, tweak, settings };
+})();
+
+// ===== 9. EVENTS =====
+// Validate input, then setState. Nothing else.
+const Events = (() => {
+  const $ = id => document.getElementById(id);
+  const draft = () => JSON.parse(JSON.stringify(state.config));
+  const showErr = (id, msg) => { const e = $(id + '-err'); if (e) e.textContent = msg; };
+  let wake = null;
+  const keepAwake = () => { try { if (!wake && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { wake = w; w.addEventListener('release', () => { wake = null; }); }).catch(() => {}); } catch {} };
+
+  function roll() {
+    keepAwake();
+    const p = Gen.generate(state.config, { locks: state.locks, prev: state.current });
+    setState({ current: p, history: Store.pushHistory(state.history, p) }, { animate: true });
+  }
+  function readNum(input, lo, hi, intOnly) {
+    const v = Number(input.value);
+    if (input.value.trim() === '' || !Number.isFinite(v) || v < lo || v > hi || (intOnly && !Number.isInteger(v))) return null;
+    return v;
+  }
+  function onSheetClick(e) {
+    const b = e.target.closest('[data-act],[data-close]'); if (!b) return;
+    if (b.hasAttribute('data-close')) return setState({ view: state.view === 'settings' ? 'tweak' : 'main' });
+    const cat = b.dataset.cat, idx = Number(b.dataset.idx);
+    switch (b.dataset.act) {
+      case 'lock': {
+        const p = state.current.picks[cat]?.[idx]; if (!p) return;
+        const has = state.locks.some(l => l.cat === cat && l.name === p.name);
+        return setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.name === p.name)) : [...state.locks, { cat, name: p.name }] });
+      }
+      case 'reroll': {
+        const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx);
+        if (!next) { b.textContent = 'No other option'; return; }
+        return setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.name === old?.name)) });
+      }
+      case 'restore': { const p = state.history[idx]; if (p) setState({ current: p, history: [p, ...state.history.filter((_, i) => i !== idx)], locks: [], view: 'main' }); return; }
+      case 'spice': { const d = draft(); d.spice = b.dataset.v; const pr = SPICE_PRESETS[b.dataset.v]; Object.assign(d.complexity, pr, { optionalCategoryChance: { ...d.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } }); return setState({ config: d }); }
+      case 'del': { const d = draft(); const c = d.categories.find(x => x.id === cat); if (!c?.items[idx]?.custom) return; c.items.splice(idx, 1); c.min = Math.min(c.min, c.items.length); c.max = Math.min(c.max, c.items.length); return setState({ config: d }); }
+      case 'dismiss': return setState({ notices: [] });
+    }
+  }
+  function onSheetChange(e) {
+    const t = e.target, act = t.dataset.act, cat = t.dataset.cat, idx = Number(t.dataset.idx); if (!act) return;
+    const d = draft(), c = d.categories.find(x => x.id === cat);
+    if (act === 'catOn' && c) { c.enabled = t.checked === true; return setState({ config: d }); }
+    if (act === 'itemOn' && c?.items[idx]) { c.items[idx].enabled = t.checked === true; return setState({ config: d }); }
+    if (act === 'weight' && c?.items[idx]) { const v = readNum(t, 0, 10); if (v === null) { t.value = c.items[idx].weight; return; } c.items[idx].weight = Valid.clampNumber(v, 0, 10, 0.5); return setState({ config: d }, { settings: false }); }
+    if (act === 'pick' && c) {
+      const v = readNum(t, 0, c.items.length, true), f = t.dataset.f, other = f === 'min' ? c.max : c.min;
+      if (v === null) { showErr(t.id, `Enter a whole number from 0 to ${c.items.length}`); t.value = c[f]; return; }
+      if ((f === 'min' && v > other) || (f === 'max' && v < other)) { showErr(t.id, f === 'min' ? 'Min can’t be above max' : 'Max can’t be below min'); t.value = c[f]; return; }
+      showErr(t.id, ''); c[f] = v; return setState({ config: d });
+    }
+    if (act === 'cx') {
+      const path = t.dataset.path, lo = Number(t.min), hi = Number(t.max), v = readNum(t, lo, hi, path === 'maxAttributes');
+      const cur = path.startsWith('opt:') ? (d.complexity.optionalCategoryChance[path.slice(4)] ?? DEFAULT_OPTIONAL_CHANCE) : d.complexity[path];
+      if (v === null) { showErr(t.id, `Enter a number from ${lo} to ${hi}`); t.value = cur; return; }
+      showErr(t.id, '');
+      if (path.startsWith('opt:')) d.complexity.optionalCategoryChance[path.slice(4)] = v; else d.complexity[path] = v;
+      d.spice = 'custom'; return setState({ config: d });
+    }
+  }
+  function onSheetInput(e) { const t = e.target; if (t.dataset.act === 'weight') { const o = $(`wo-${t.dataset.cat}-${t.dataset.idx}`); if (o) o.textContent = t.value; } }
+  function onSubmit(e) {
+    const f = e.target.closest('form[data-act=add]'); if (!f) return; e.preventDefault();
+    const cat = f.dataset.cat, input = $('add-' + cat), name = Valid.cleanString(input.value, LIMITS.name);
+    const d = draft(), c = d.categories.find(x => x.id === cat); if (!c) return;
+    if (!name) return showErr('add-' + cat, 'Type a name first');
+    if (d.categories.some(x => x.items.some(it => it.name.toLowerCase() === name.toLowerCase()))) return showErr('add-' + cat, 'That name is already used');
+    if (c.items.length >= LIMITS.items) return showErr('add-' + cat, `A category holds at most ${LIMITS.items} items`);
+    c.items.push({ name, weight: 3, enabled: true, custom: true });
+    setState({ config: d });
+  }
+  let resetArmed = false;
+  function onReset(e) {
+    if (!resetArmed) { resetArmed = true; e.target.textContent = 'Tap again to reset everything'; setTimeout(() => { resetArmed = false; e.target.textContent = 'Reset to defaults'; }, 4000); return; }
+    resetArmed = false; e.target.textContent = 'Reset to defaults'; Store.reset();
+    setState({ config: Valid.validateConfig(DEFAULT_CONFIG).config, locks: [], notices: [] });
+  }
+  function bind() {
+    $('roll').addEventListener('click', roll);
+    $('openTweak').addEventListener('click', () => setState({ view: 'tweak' }));
+    $('openSettings').addEventListener('click', () => setState({ view: 'settings' }));
+    $('unlockAll').addEventListener('click', () => setState({ locks: [] }));
+    $('reset').addEventListener('click', onReset);
+    for (const s of ['tweak', 'settings']) { const n = $(s); n.addEventListener('click', onSheetClick); n.addEventListener('change', onSheetChange); n.addEventListener('input', onSheetInput); n.addEventListener('submit', onSubmit); }
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && state.view !== 'main') return setState({ view: state.view === 'settings' ? 'tweak' : 'main' });
+      if (state.view !== 'main' || (e.key !== ' ' && e.key !== 'Enter') || e.target.closest('input,select,textarea,button,summary,a')) return;
+      e.preventDefault(); roll();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wake === null && state.current) keepAwake(); });
+  }
+  return { bind, roll };
+})();
+
+// ===== 10. DEV CHECKS =====
+// Open the page with #selftest. Rolls 10,000 prompts per spice preset and runs validation cases.
+function runSelfTest(n = 10000) {
+  const out = [], fail = [];
+  const ok = (cond, msg) => { if (!cond) fail.push(msg); };
+  const base = Valid.validateConfig(DEFAULT_CONFIG).config;
+  const rng = Rand.seeded(42);
+  for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
+    const cfg = JSON.parse(JSON.stringify(base));
+    Object.assign(cfg.complexity, pr, { optionalCategoryChance: pr.optionalCategoryChance });
+    cfg.categories[0].items.find(x => x.name === 'Crimp').enabled = false;   // disabled never appears
+    cfg.categories[0].items.find(x => x.name === 'Sloper').weight = 0;       // zero weight never appears
+    let attrs = 0, combos = 0, rares = 0, twists = 0; const freq = {};
+    const rareNames = new Set(cfg.categories.flatMap(c => c.items.filter(i => i.rare).map(i => i.name)));
+    for (let i = 0; i < n; i++) {
+      const p = Gen.generate(cfg, {}, rng);
+      const all = Object.values(p.picks).flat(), names = new Set(all.map(x => x.name));
+      let a = 0;
+      for (const c of cfg.categories) {
+        const k = (p.picks[c.id] || []).length;
+        ok(k <= c.max, `${name}: ${c.id} over max`);
+        if (c.min > 0) ok(k >= c.min, `${name}: ${c.id} under min`);
+        if (!c.free) a += k;
+      }
+      ok(a <= cfg.complexity.maxAttributes, `${name}: over maxAttributes`);
+      ok(!names.has('Crimp') && !names.has('Sloper'), `${name}: disabled or zero-weight item rolled`);
+      for (const [x, y] of cfg.excludes) ok(!(names.has(x) && names.has(y)), `${name}: excluded pair ${x} + ${y}`);
+      for (const m of p.picks.moves || []) if (m.target) ok(!/crimp|sloper/.test(m.target), `${name}: target used disabled hold`);
+      attrs += a; if (p.combo) combos++; if (all.some(x => rareNames.has(x.name))) rares++; if (p.picks.twist) twists++;
+      for (const h of p.picks.holds || []) freq[h.name] = (freq[h.name] || 0) + 1;
+    }
+    out.push(`${name.padEnd(7)} avg attributes ${(attrs / n).toFixed(2)}  combo ${(100 * combos / n).toFixed(1)}%  rare ${(100 * rares / n).toFixed(1)}%  twist ${(100 * twists / n).toFixed(1)}%`);
+    if (name === 'mild') ok(attrs / n >= 2 && attrs / n <= 3.2, `mild avg attributes ${(attrs / n).toFixed(2)} outside 2–3.2`);
+    if (name === 'medium') {
+      const hs = cfg.categories[0].items.filter(i => i.enabled && i.weight > 0 && !i.rare), tw = hs.reduce((s, i) => s + i.weight, 0), tot = hs.reduce((s, i) => s + (freq[i.name] || 0), 0);
+      out.push('  hold frequency (medium, non-rare): observed vs weight share');
+      for (const i of hs) out.push(`    ${i.name.padEnd(12)} ${(100 * (freq[i.name] || 0) / tot).toFixed(1).padStart(5)}%  vs ${(100 * i.weight / tw).toFixed(1).padStart(5)}%`);
+    }
+  }
+  // Validation cases: result must always be valid (re-validates clean) and rollable.
+  const huge = 'x'.repeat(10240);
+  const bad = {
+    null: null, string: 'hello', nanWeights: { ...base, categories: base.categories.map(c => ({ ...c, items: c.items.map((it, i) => ({ ...it, weight: [NaN, -5, 1e9, 'abc'][i % 4] })) })) },
+    minOverMax: { ...base, categories: base.categories.map(c => ({ ...c, min: 9, max: 1 })) },
+    emptyName: { ...base, categories: [{ ...base.categories[0], items: [{ name: '' }, { name: '  ' }, { name: 'Crimp', weight: 2 }] }] },
+    hugeName: { ...base, categories: [{ ...base.categories[0], items: [{ name: huge, weight: 2 }] }] },
+    danglingExclude: { ...base, excludes: [['Nope', 'Crimp'], ['Crimp']], affinities: { Ghost: ['Crimp'], Crimp: ['Ghost'] }, combos: [{ a: 'Ghost', b: 'Pogo' }] },
+    allDisabled: { ...base, categories: base.categories.map(c => c.id === 'holds' ? { ...c, items: c.items.map(i => ({ ...i, enabled: false })) } : c) },
+    badTypes: { ...base, spice: 7, complexity: { maxAttributes: 'many', extraPickChance: 4, optionalCategoryChance: { ghost: 1, scale: -1 } }, categories: [{ id: 'BAD ID', items: [] }, ...base.categories, 'junk', { ...base.categories[0] }] }
+  };
+  for (const [k, raw] of Object.entries(bad)) {
+    let r; try { r = Valid.validateConfig(raw); } catch (e) { fail.push(`validate threw on ${k}: ${e.message}`); continue; }
+    const again = Valid.validateConfig(r.config);
+    ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
+    try { for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
+    ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= 0 && i.weight <= 10)), `${k}: out-of-range values survived`);
+  }
+  ok(Valid.validateConfig(bad.allDisabled).warnings.length > 0, 'allDisabled: no warning');
+  const fv = Valid.validateHistory([{ at: 'x' }, null, { at: 1, picks: { holds: [{ cat: 'holds', name: 'Crimp', text: 'crimps' }, 5] } }, { at: 2, picks: 'no' }]);
+  ok(fv.history.length === 1 && fv.history[0].picks.holds.length === 1, 'malformed history not cleaned');
+  ok(Valid.validateHistory('nope').history.length === 0, 'non-array history kept');
+  out.push('', `validation cases: ${Object.keys(bad).length + 2}`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
+  const text = out.join('\n'); console.log(text); return { text, failures: fail };
+}
+window.runSelfTest = runSelfTest;
+
+// ===== 11. INIT =====
+function start() {
+  const c = Store.loadConfig();
+  const s = Store.loadState(c.config);
+  setState({ config: c.config, history: s.history, current: s.history[0] || null, locks: s.locks, notices: [...(c.errors || []), ...s.errors] }, { render: false });
+  Events.bind();
+  if (!state.current) Events.roll(); else Render.all();
+  if (location.hash === '#selftest') { const pre = document.getElementById('selftest'); pre.hidden = false; pre.textContent = 'Running…'; setTimeout(() => { pre.textContent = runSelfTest().text; }, 30); }
+}
+start();
+}
+</script>
+</body>
+</html>
