@@ -160,96 +160,120 @@ output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weigh
 
 // ===== 1. CONFIG =====
 // Data only. Edit vocabulary, weights and odds here.
-// Item fields: name (unique, shown on chips), weight 0–10, enabled, rare, say (sentence text),
+// Ids are integers and never change or get reused: rules, locks, history and saved settings refer to them.
+// Default item ids are grouped by category (1xx holds, 2xx qualities, ...); custom items get ids from CUSTOM_ID_START.
+// Text (name, say, one, many) and behaviour flags of default items always come from here, so rewording an
+// item here reaches people with saved settings; they keep only their own weight and on/off choices.
+// Item fields: id, name (shown on chips), weight 0–10, enabled, rare, say (sentence text),
 // one/many (hold phrasing), hold (move takes a target hold), foot (foot-only hold), kind (static|dynamic|footwork).
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const CUSTOM_ID_START = 10000;
+// Category ids. The keys are also the string ids that schema v0/v1 used, which migration relies on.
+const CAT = Object.freeze({ holds: 1, qualities: 2, moves: 3, scale: 4, line: 5, twist: 6 });
 const DEFAULT_CONFIG = {
   spice: 'medium',
   categories: [
-    { id: 'holds', label: 'Hold types', role: 'holds', min: 1, max: 2, items: [
-      { name: 'Crimp', weight: 6 }, { name: 'Sloper', weight: 5 }, { name: 'Pinch', weight: 5, many: 'pinches' },
-      { name: 'Edge/rail', weight: 4, one: 'an edge', many: 'edges' },
-      { name: 'Sidepull', weight: 4 }, { name: 'Undercling', weight: 4 }, { name: 'Pocket', weight: 2 },
-      { name: 'Mono', weight: 1, rare: true, one: 'a mono', many: 'monos' },
-      { name: 'Jug', weight: 2 },
-      { name: 'Volume', weight: 1, many: 'volumes' },
-      { name: 'Micro feet', weight: 2, foot: true, one: 'a jib', many: 'micro feet' } ] },
-    { id: 'qualities', label: 'Movement quality', role: 'qualities', min: 0, max: 2, items: [
-      { name: 'Tension', weight: 6, say: 'body tension' }, { name: 'Compression', weight: 5, say: 'compression' },
-      { name: 'Lock-off', weight: 4, say: 'lock-offs' }, { name: 'Power', weight: 4, say: 'explosive power' },
-      { name: 'Coordination', weight: 3, say: 'coordination' }, { name: 'Precision', weight: 4, say: 'precise hands and feet' },
-      { name: 'Hip mobility', weight: 3, say: 'hip mobility' }, { name: 'Body positioning', weight: 4, say: 'body positioning' },
-      { name: 'Core control', weight: 3, say: 'stopping the swing' }, { name: 'Power endurance', weight: 2, say: 'power endurance over 10+ moves' } ] },
-    { id: 'moves', label: 'Key moves', role: 'moves', min: 1, max: 2, items: [
-      { name: 'Deadpoint, vertical', weight: 6, kind: 'dynamic', hold: true, say: 'a big vertical deadpoint' },
-      { name: 'Deadpoint, lateral', weight: 5, kind: 'dynamic', hold: true, say: 'a lateral deadpoint' },
-      { name: 'Dyno', weight: 3, kind: 'dynamic', hold: true, say: 'a dyno' },
-      { name: 'Cut loose', weight: 4, kind: 'dynamic', say: 'a cut loose you have to catch' },
-      { name: 'Pogo', weight: 4, kind: 'dynamic', hold: true, say: 'a pogo' },
-      { name: 'Double clutch', weight: 1, kind: 'dynamic', rare: true, say: 'a two-hand double clutch' },
-      { name: 'Bump', weight: 3, kind: 'dynamic', say: 'a bump with the same hand' },
-      { name: 'Paddle', weight: 1, kind: 'dynamic', rare: true, say: 'a paddle (double tap)' },
-      { name: 'Campus move', weight: 2, kind: 'dynamic', say: 'a feet-off campus move' },
-      { name: 'Gaston', weight: 5, kind: 'static', say: 'a gaston' },
-      { name: 'Cross-through', weight: 4, kind: 'static', say: 'a cross-through' },
-      { name: 'Match', weight: 2, kind: 'static', say: 'a hard match' },
-      { name: 'Iron cross', weight: 2, kind: 'static', say: 'an iron cross' },
-      { name: 'Undercling high step', weight: 2, kind: 'static', say: 'an undercling into a high step' },
-      { name: 'Mantle', weight: 2, kind: 'static', say: 'a mantle' },
-      { name: 'Rose move', weight: 1, kind: 'static', rare: true, say: 'a rose move' },
-      { name: 'Heel hook', weight: 6, kind: 'footwork', say: 'a heel hook' },
-      { name: 'Toe hook', weight: 5, kind: 'footwork', say: 'a toe hook' },
-      { name: 'Bicycle', weight: 2, kind: 'footwork', say: 'a toe-and-heel bicycle' },
-      { name: 'Drop knee', weight: 5, kind: 'footwork', say: 'a drop knee' },
-      { name: 'Flag', weight: 3, kind: 'footwork', say: 'a flag' },
-      { name: 'Back-step', weight: 3, kind: 'footwork', say: 'a back-step' },
-      { name: 'High foot', weight: 3, kind: 'footwork', say: 'a high-foot rock-over' },
-      { name: 'Hand-foot match', weight: 2, kind: 'footwork', say: 'a hand-foot match' },
-      { name: 'Smear', weight: 2, kind: 'footwork', say: 'a committing smear' },
-      { name: 'Knee bar', weight: 1, kind: 'footwork', rare: true, say: 'a knee bar' },
-      { name: 'Heel-toe cam', weight: 1, kind: 'footwork', rare: true, say: 'a heel-toe cam' } ] },
-    { id: 'scale', label: 'Scale', role: 'scale', min: 0, max: 1, items: [
-      { name: 'Big moves', weight: 3, say: 'Make the moves big and spanning.' },
-      { name: 'Compact', weight: 3, say: 'Keep it compact and scrunched.' },
-      { name: 'One big crux', weight: 3, say: 'Center around a single large crux, keep the rest moderate.' } ] },
-    { id: 'line', label: 'Line shape', role: 'line', min: 0, max: 1, items: [
-      { name: 'Straight up', weight: 3, say: 'straight-up' }, { name: 'Diagonal', weight: 3, say: 'diagonal' },
-      { name: 'Traverse', weight: 2, say: 'traversing' }, { name: 'Zig-zag', weight: 2, say: 'zig-zag' } ] },
-    { id: 'twist', label: 'Twist', role: 'twist', min: 0, max: 1, free: true, items: [
-      { name: 'Feet follow hands', weight: 2, say: 'feet follow hands' },
-      { name: 'Max 5 moves', weight: 2, say: 'no more than 5 hand moves' },
-      { name: 'No matching', weight: 2, say: 'no matching' },
-      { name: 'Use a hold twice', weight: 1, say: 'use one hold twice, a different way each time' },
-      { name: 'Sit start', weight: 2, say: 'sit start' },
-      { name: 'No jugs', weight: 1, say: 'finish on a sloper or pinch, no jugs' },
-      { name: 'Foot-first move', weight: 1, say: 'include a move where the foot goes first' },
-      { name: 'Footless sequence', weight: 1, say: 'two or more footless moves in a row' } ] }
+    { id: CAT.holds, label: 'Hold types', role: 'holds', min: 1, max: 2, items: [
+      { id: 101, name: 'Crimp', weight: 6 }, { id: 102, name: 'Sloper', weight: 5 }, { id: 103, name: 'Pinch', weight: 5, many: 'pinches' },
+      { id: 104, name: 'Edge/rail', weight: 4, one: 'an edge', many: 'edges' },
+      { id: 105, name: 'Sidepull', weight: 4 }, { id: 106, name: 'Undercling', weight: 4 }, { id: 107, name: 'Pocket', weight: 2 },
+      { id: 108, name: 'Mono', weight: 1, rare: true, one: 'a mono', many: 'monos' },
+      { id: 109, name: 'Jug', weight: 2 },
+      { id: 110, name: 'Volume', weight: 1, many: 'volumes' },
+      { id: 111, name: 'Micro feet', weight: 2, foot: true, one: 'a jib', many: 'micro feet' } ] },
+    { id: CAT.qualities, label: 'Movement quality', role: 'qualities', min: 0, max: 2, items: [
+      { id: 201, name: 'Tension', weight: 6, say: 'body tension' }, { id: 202, name: 'Compression', weight: 5, say: 'compression' },
+      { id: 203, name: 'Lock-off', weight: 4, say: 'lock-offs' }, { id: 204, name: 'Power', weight: 4, say: 'explosive power' },
+      { id: 205, name: 'Coordination', weight: 3, say: 'coordination' }, { id: 206, name: 'Precision', weight: 4, say: 'precise hands and feet' },
+      { id: 207, name: 'Hip mobility', weight: 3, say: 'hip mobility' }, { id: 208, name: 'Body positioning', weight: 4, say: 'body positioning' },
+      { id: 209, name: 'Core control', weight: 3, say: 'stopping the swing' }, { id: 210, name: 'Power endurance', weight: 2, say: 'power endurance over 10+ moves' } ] },
+    { id: CAT.moves, label: 'Key moves', role: 'moves', min: 1, max: 2, items: [
+      { id: 301, name: 'Deadpoint, vertical', weight: 6, kind: 'dynamic', hold: true, say: 'a big vertical deadpoint' },
+      { id: 302, name: 'Deadpoint, lateral', weight: 5, kind: 'dynamic', hold: true, say: 'a lateral deadpoint' },
+      { id: 303, name: 'Dyno', weight: 3, kind: 'dynamic', hold: true, say: 'a dyno' },
+      { id: 304, name: 'Cut loose', weight: 4, kind: 'dynamic', say: 'a cut loose you have to catch' },
+      { id: 305, name: 'Pogo', weight: 4, kind: 'dynamic', hold: true, say: 'a pogo' },
+      { id: 306, name: 'Double clutch', weight: 1, kind: 'dynamic', rare: true, say: 'a two-hand double clutch' },
+      { id: 307, name: 'Bump', weight: 3, kind: 'dynamic', say: 'a bump with the same hand' },
+      { id: 308, name: 'Paddle', weight: 1, kind: 'dynamic', rare: true, say: 'a paddle (double tap)' },
+      { id: 309, name: 'Campus move', weight: 2, kind: 'dynamic', say: 'a feet-off campus move' },
+      { id: 310, name: 'Gaston', weight: 5, kind: 'static', say: 'a gaston' },
+      { id: 311, name: 'Cross-through', weight: 4, kind: 'static', say: 'a cross-through' },
+      { id: 312, name: 'Match', weight: 2, kind: 'static', say: 'a hard match' },
+      { id: 313, name: 'Iron cross', weight: 2, kind: 'static', say: 'an iron cross' },
+      { id: 314, name: 'Undercling high step', weight: 2, kind: 'static', say: 'an undercling into a high step' },
+      { id: 315, name: 'Mantle', weight: 2, kind: 'static', say: 'a mantle' },
+      { id: 316, name: 'Rose move', weight: 1, kind: 'static', rare: true, say: 'a rose move' },
+      { id: 317, name: 'Heel hook', weight: 6, kind: 'footwork', say: 'a heel hook' },
+      { id: 318, name: 'Toe hook', weight: 5, kind: 'footwork', say: 'a toe hook' },
+      { id: 319, name: 'Bicycle', weight: 2, kind: 'footwork', say: 'a toe-and-heel bicycle' },
+      { id: 320, name: 'Drop knee', weight: 5, kind: 'footwork', say: 'a drop knee' },
+      { id: 321, name: 'Flag', weight: 3, kind: 'footwork', say: 'a flag' },
+      { id: 322, name: 'Back-step', weight: 3, kind: 'footwork', say: 'a back-step' },
+      { id: 323, name: 'High foot', weight: 3, kind: 'footwork', say: 'a high-foot rock-over' },
+      { id: 324, name: 'Hand-foot match', weight: 2, kind: 'footwork', say: 'a hand-foot match' },
+      { id: 325, name: 'Smear', weight: 2, kind: 'footwork', say: 'a committing smear' },
+      { id: 326, name: 'Knee bar', weight: 1, kind: 'footwork', rare: true, say: 'a knee bar' },
+      { id: 327, name: 'Heel-toe cam', weight: 1, kind: 'footwork', rare: true, say: 'a heel-toe cam' } ] },
+    { id: CAT.scale, label: 'Scale', role: 'scale', min: 0, max: 1, items: [
+      { id: 401, name: 'Big moves', weight: 3, say: 'Make the moves big and spanning.' },
+      { id: 402, name: 'Compact', weight: 3, say: 'Keep it compact and scrunched.' },
+      { id: 403, name: 'One big crux', weight: 3, say: 'Center around a single large crux, keep the rest moderate.' } ] },
+    { id: CAT.line, label: 'Line shape', role: 'line', min: 0, max: 1, items: [
+      { id: 501, name: 'Straight up', weight: 3, say: 'straight-up' }, { id: 502, name: 'Diagonal', weight: 3, say: 'diagonal' },
+      { id: 503, name: 'Traverse', weight: 2, say: 'traversing' }, { id: 504, name: 'Zig-zag', weight: 2, say: 'zig-zag' } ] },
+    { id: CAT.twist, label: 'Twist', role: 'twist', min: 0, max: 1, free: true, items: [
+      { id: 601, name: 'Feet follow hands', weight: 2, say: 'feet follow hands' },
+      { id: 602, name: 'Max 5 moves', weight: 2, say: 'no more than 5 hand moves' },
+      { id: 603, name: 'No matching', weight: 2, say: 'no matching' },
+      { id: 604, name: 'Use a hold twice', weight: 1, say: 'use one hold twice, a different way each time' },
+      { id: 605, name: 'Sit start', weight: 2, say: 'sit start' },
+      { id: 606, name: 'No jugs', weight: 1, say: 'finish on a sloper or pinch, no jugs' },
+      { id: 607, name: 'Foot-first move', weight: 1, say: 'include a move where the foot goes first' },
+      { id: 608, name: 'Footless sequence', weight: 1, say: 'two or more footless moves in a row' } ] }
   ],
   complexity: {
     maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1, rareChance: 0.1, coherenceBoost: 2,
-    optionalCategoryChance: { qualities: 0.6, scale: 0.35, line: 0.3, twist: 0.12 }
+    optionalCategoryChance: { [CAT.qualities]: 0.6, [CAT.scale]: 0.35, [CAT.line]: 0.3, [CAT.twist]: 0.12 }
   },
-  // Pairs that never appear together.
-  excludes: [['Compact', 'Dyno'], ['Compact', 'Iron cross'], ['Compact', 'Big moves'], ['Jug', 'No jugs'],
-    ['Power endurance', 'Max 5 moves'], ['Campus move', 'Feet follow hands'], ['Micro feet', 'Footless sequence']],
+  // Pairs of item ids that never appear together.
+  excludes: [
+    [402, 303], // Compact, Dyno
+    [402, 313], // Compact, Iron cross
+    [402, 401], // Compact, Big moves
+    [109, 606], // Jug, No jugs
+    [210, 602], // Power endurance, Max 5 moves
+    [309, 601], // Campus move, Feet follow hands
+    [111, 608]  // Micro feet, Footless sequence
+  ],
   // Rolling the key boosts the listed items (and vice versa) by coherenceBoost.
   affinities: {
-    'Sloper': ['Compression', 'Tension', 'Heel hook'], 'Crimp': ['Lock-off', 'Precision', 'Deadpoint, vertical'],
-    'Pinch': ['Compression', 'Toe hook'], 'Undercling': ['High foot', 'Lock-off'], 'Pogo': ['Power', 'Coordination'],
-    'Gaston': ['Body positioning', 'Tension'], 'Dyno': ['Coordination', 'Big moves'], 'Cut loose': ['Core control', 'Toe hook'],
-    'Drop knee': ['Hip mobility', 'Sidepull'], 'Heel hook': ['Tension'], 'Micro feet': ['Precision', 'Tension']
+    102: [202, 201, 317], // Sloper: Compression, Tension, Heel hook
+    101: [203, 206, 301], // Crimp: Lock-off, Precision, Deadpoint vertical
+    103: [202, 318],      // Pinch: Compression, Toe hook
+    106: [323, 203],      // Undercling: High foot, Lock-off
+    305: [204, 205],      // Pogo: Power, Coordination
+    310: [208, 201],      // Gaston: Body positioning, Tension
+    303: [205, 401],      // Dyno: Coordination, Big moves
+    304: [209, 318],      // Cut loose: Core control, Toe hook
+    320: [207, 105],      // Drop knee: Hip mobility, Sidepull
+    317: [201],           // Heel hook: Tension
+    111: [206, 201]       // Micro feet: Precision, Tension
   },
-  // Hand-picked sequences for combo prompts: "A, then B".
+  // Hand-picked sequences for combo prompts: "A, then B" (item ids).
   combos: [
-    { a: 'Cut loose', b: 'Toe hook', weight: 3 }, { a: 'Heel hook', b: 'Deadpoint, vertical', weight: 3 },
-    { a: 'Drop knee', b: 'Deadpoint, lateral', weight: 2 }, { a: 'Gaston', b: 'Pogo', weight: 2 },
-    { a: 'Heel hook', b: 'Dyno', weight: 1 }, { a: 'Toe hook', b: 'Cross-through', weight: 1 }
+    { a: 304, b: 318, weight: 3 }, // Cut loose, then Toe hook
+    { a: 317, b: 301, weight: 3 }, // Heel hook, then Deadpoint vertical
+    { a: 320, b: 302, weight: 2 }, // Drop knee, then Deadpoint lateral
+    { a: 310, b: 305, weight: 2 }, // Gaston, then Pogo
+    { a: 317, b: 303, weight: 1 }, // Heel hook, then Dyno
+    { a: 318, b: 311, weight: 1 }  // Toe hook, then Cross-through
   ]
 };
 const SPICE_PRESETS = {
-  mild:   { maxAttributes: 3, extraPickChance: 0.1,  comboChance: 0.04, rareChance: 0.05, optionalCategoryChance: { qualities: 0.4, scale: 0.15, line: 0.15, twist: 0.04 } },
-  medium: { maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1,  rareChance: 0.1,  optionalCategoryChance: { qualities: 0.6, scale: 0.35, line: 0.3,  twist: 0.12 } },
-  spicy:  { maxAttributes: 6, extraPickChance: 0.45, comboChance: 0.3,  rareChance: 0.25, optionalCategoryChance: { qualities: 0.8, scale: 0.6,  line: 0.5,  twist: 0.3 } }
+  mild:   { maxAttributes: 3, extraPickChance: 0.1,  comboChance: 0.04, rareChance: 0.05, optionalCategoryChance: { [CAT.qualities]: 0.4, [CAT.scale]: 0.15, [CAT.line]: 0.15, [CAT.twist]: 0.04 } },
+  medium: { maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1,  rareChance: 0.1,  optionalCategoryChance: { [CAT.qualities]: 0.6, [CAT.scale]: 0.35, [CAT.line]: 0.3,  [CAT.twist]: 0.12 } },
+  spicy:  { maxAttributes: 6, extraPickChance: 0.45, comboChance: 0.3,  rareChance: 0.25, optionalCategoryChance: { [CAT.qualities]: 0.8, [CAT.scale]: 0.6,  [CAT.line]: 0.5,  [CAT.twist]: 0.3 } }
 };
 const ROLES = ['holds', 'qualities', 'moves', 'scale', 'line', 'twist', 'extra'];
 const KINDS = ['static', 'dynamic', 'footwork'];
@@ -279,7 +303,8 @@ const Rand = (() => {
 
 // ===== 3. GENERATOR =====
 // Pure. generate(config, { locks, prev }, rng) -> prompt { picks: { catId: [pick] }, combo, at }
-// pick = { cat, name, text, target? }
+// pick = { cat, item, name, text, target?, targetItem? }. Ids are what matter; name/text/target are a
+// snapshot so the pick still renders if the item is later removed. livePick refreshes them from the config.
 const Gen = (() => {
   const lower = s => s.toLowerCase();
   const art = s => (/^[aeiou]/i.test(s) ? 'an ' : 'a ');
@@ -287,29 +312,39 @@ const Gen = (() => {
   const holdMany = it => it.many || lower(it.name) + 's';
   const textFor = (cat, it) => cat.role === 'holds' ? holdMany(it) : (it.say || lower(it.name));
   const usable = it => it.enabled && it.weight > 0;
-  const findItem = (config, name) => { for (const c of config.categories) { const it = c.items.find(x => x.name === name); if (it) return { cat: c, it }; } return null; };
-  const excluded = (config, name, chosen) => config.excludes.some(([a, b]) => (a === name && chosen.has(b)) || (b === name && chosen.has(a)));
-  const boostOf = (config, name, chosen) => {
+  const findItem = (config, id) => { for (const c of config.categories) { const it = c.items.find(x => x.id === id); if (it) return { cat: c, it }; } return null; };
+  const excluded = (config, id, chosen) => config.excludes.some(([a, b]) => (a === id && chosen.has(b)) || (b === id && chosen.has(a)));
+  const boostOf = (config, id, chosen) => {
     let m = 1; const f = config.complexity.coherenceBoost;
-    for (const c of chosen) { if ((config.affinities[c] || []).includes(name) || (config.affinities[name] || []).includes(c)) m *= f; }
+    for (const c of chosen) { if ((config.affinities[c] || []).includes(id) || (config.affinities[id] || []).includes(c)) m *= f; }
     return Math.min(m, 25);
   };
   const isRequired = c => c.enabled && c.min > 0;
 
-  function makePick(cat, it) { return { cat: cat.id, name: it.name, text: textFor(cat, it) }; }
+  function makePick(cat, it) { return { cat: cat.id, item: it.id, name: it.name, text: textFor(cat, it) }; }
+
+  // The pick with its name, text and target taken from the current config, where its ids still exist.
+  function livePick(config, p) {
+    const f = p.item ? findItem(config, p.item) : null;
+    if (!f) return p;
+    const out = { ...p, name: f.it.name, text: textFor(f.cat, f.it) };
+    const h = p.targetItem ? findItem(config, p.targetItem) : null;
+    if (h) out.target = holdOne(h.it);
+    return out;
+  }
 
   function resolveTargets(config, picks, rng) {
     const holdCat = config.categories.find(c => c.role === 'holds' && c.enabled);
     const holdItems = holdCat ? holdCat.items.filter(x => usable(x) && !x.foot) : [];
-    const rolled = (picks[holdCat?.id] || []).map(p => holdItems.find(x => x.name === p.name)).filter(Boolean);
+    const rolled = (picks[holdCat?.id] || []).map(p => holdItems.find(x => x.id === p.item)).filter(Boolean);
     for (const c of config.categories) {
       if (c.role !== 'moves') continue;
       for (const p of picks[c.id] || []) {
-        const it = c.items.find(x => x.name === p.name);
-        if (!it || !it.hold) { delete p.target; continue; }
+        const it = c.items.find(x => x.id === p.item);
+        if (!it || !it.hold) { delete p.target; delete p.targetItem; continue; }
         if (p.target) continue; // locked picks keep their target
         const h = rolled.length ? rolled[Rand.randInt(0, rolled.length - 1, rng)] : Rand.weightedPick(holdItems.map(x => ({ ...x, w: x.weight })), rng);
-        if (h) p.target = holdOne(h);
+        if (h) { p.target = holdOne(h); p.targetItem = h.id; }
       }
     }
   }
@@ -333,15 +368,15 @@ const Gen = (() => {
     // Locked picks first, so excludes and affinities account for them.
     const lockedBy = {};
     for (const l of locks) {
-      const c = cats.find(x => x.id === l.cat); const it = c && c.items.find(x => x.name === l.name);
+      const c = cats.find(x => x.id === l.cat); const it = c && c.items.find(x => x.id === l.item);
       if (!it || !it.enabled) continue;
-      const old = prev && (prev.picks[c.id] || []).find(p => p.name === it.name);
+      const old = prev && (prev.picks[c.id] || []).find(p => p.item === it.id);
       (lockedBy[c.id] = lockedBy[c.id] || []).push(old ? { ...old } : makePick(c, it));
-      chosen.add(it.name);
+      chosen.add(it.id);
     }
     cats.forEach((c, ci) => {
       const locked = lockedBy[c.id] || [];
-      const pool = () => c.items.filter(it => usable(it) && (!it.rare || rareOn) && !chosen.has(it.name) && !excluded(config, it.name, chosen));
+      const pool = () => c.items.filter(it => usable(it) && (!it.rare || rareOn) && !chosen.has(it.id) && !excluded(config, it.id, chosen));
       let count;
       if (c.min > 0) count = c.min;
       else count = (locked.length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
@@ -363,12 +398,12 @@ const Gen = (() => {
         let p = pool();
         // Combo: second move contrasts with the first (static / dynamic / footwork).
         if (wantsCombo && out.length === 1) {
-          const k = c.items.find(x => x.name === out[0].name)?.kind;
+          const k = c.items.find(x => x.id === out[0].item)?.kind;
           const diff = p.filter(x => x.kind !== k); if (diff.length) p = diff;
         }
-        const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.name, chosen) })), rng);
+        const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.id, chosen) })), rng);
         if (!it) break;
-        out.push(makePick(c, it)); chosen.add(it.name);
+        out.push(makePick(c, it)); chosen.add(it.id);
       }
       if (wantsCombo && out.length < 2) combo = false;
       if (out.length) { picks[c.id] = out; if (!c.free) total += out.length; }
@@ -381,30 +416,35 @@ const Gen = (() => {
   // Replace one pick in a category with a fresh weighted pick. Returns null if nothing else fits.
   function rerollOne(config, prompt, catId, idx, rng = Math.random) {
     const c = config.categories.find(x => x.id === catId); if (!c) return null;
-    const chosen = new Set(Object.values(prompt.picks).flat().map(p => p.name));
+    const chosen = new Set(Object.values(prompt.picks).flat().map(p => p.item));
     const cur = prompt.picks[catId]?.[idx]; if (!cur) return null;
-    chosen.delete(cur.name);
-    const p = c.items.filter(it => usable(it) && it.name !== cur.name && !chosen.has(it.name) && !excluded(config, it.name, chosen));
-    const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.name, chosen) })), rng);
+    chosen.delete(cur.item);
+    const p = c.items.filter(it => usable(it) && it.id !== cur.item && !chosen.has(it.id) && !excluded(config, it.id, chosen));
+    const it = Rand.weightedPick(p.map(x => ({ ...x, w: x.weight * boostOf(config, x.id, chosen) })), rng);
     if (!it) return null;
     const next = JSON.parse(JSON.stringify(prompt));
     next.picks[catId][idx] = makePick(c, it);
     resolveTargets(config, next.picks, rng);
     return next;
   }
-  return { generate, rerollOne, findItem, usable };
+  return { generate, rerollOne, livePick, findItem, usable };
 })();
 
 // ===== 4. FORMATTER =====
-// Pure. Prompt -> sentence segments [{ t, k? }] and chip data.
+// Pure. Prompt -> sentence segments [{ t, k? }] and chip data. Picks are shown with their current text (Gen.livePick).
 const Fmt = (() => {
   const join = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   const moveText = p => p.target ? `${p.text} to ${p.target}` : p.text;
+  // [[catId, category or null, livePicks]] in config order, then categories the config no longer has.
+  function groups(config, prompt) {
+    const known = config.categories.filter(c => prompt.picks[c.id]?.length).map(c => [c.id, c]);
+    const gone = Object.keys(prompt.picks).map(Number).filter(id => !config.categories.some(c => c.id === id) && prompt.picks[id].length).map(id => [id, null]);
+    return [...known, ...gone].map(([id, c]) => [id, c, prompt.picks[id].map(p => Gen.livePick(config, p))]);
+  }
   function byRole(config, prompt) {
     const r = {};
-    for (const c of config.categories) { const ps = prompt.picks[c.id]; if (ps && ps.length) (r[c.role] = r[c.role] || []).push(...ps); }
-    for (const [id, ps] of Object.entries(prompt.picks)) { if (!config.categories.some(c => c.id === id) && ps.length) (r.extra = r.extra || []).push(...ps); }
+    for (const [, c, ps] of groups(config, prompt)) { const k = c ? c.role : 'extra'; (r[k] = r[k] || []).push(...ps); }
     return r;
   }
   function toSentence(config, prompt) {
@@ -429,11 +469,10 @@ const Fmt = (() => {
   const toText = (config, prompt) => { const s = toSentence(config, prompt); return [s.seg.map(x => x.t).join(''), ...s.extra.map(e => e.t)].join(' '); };
   function toChips(config, prompt, locks = []) {
     const out = [];
-    for (const [id, ps] of Object.entries(prompt.picks)) {
-      const c = config.categories.find(x => x.id === id);
-      ps.forEach((p, i) => out.push({ cat: id, idx: i, role: c ? c.role : 'extra', catLabel: c ? c.label : id,
+    for (const [id, c, ps] of groups(config, prompt)) {
+      ps.forEach((p, i) => out.push({ cat: id, idx: i, role: c ? c.role : 'extra', catLabel: c ? c.label : 'Removed category',
         label: p.target ? `${p.name} → ${p.target.replace(/^an? /, '')}` : p.name,
-        locked: locks.some(l => l.cat === id && l.name === p.name) }));
+        locked: p.item !== undefined && locks.some(l => l.cat === id && l.item === p.item) }));
     }
     return out;
   }
@@ -446,7 +485,10 @@ const Valid = (() => {
   const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
   const clampNumber = (v, lo, hi, step) => { if (typeof v !== 'number' || !Number.isFinite(v)) return null; let n = Math.min(hi, Math.max(lo, v)); if (step) n = Math.round(n / step) * step; return +n.toFixed(4); };
   const cleanString = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max) : '';
-  const cleanId = v => typeof v === 'string' && /^[a-z0-9-]{1,24}$/.test(v) ? v : '';
+  const MAX_ID = 999999999;
+  const intId = v => Number.isInteger(v) && v > 0 && v <= MAX_ID ? v : 0;     // ids in values
+  const keyId = k => /^[1-9]\d{0,8}$/.test(k) ? Number(k) : 0;                 // ids as object keys
+  const nextItemId = config => Math.max(CUSTOM_ID_START - 1, ...config.categories.flatMap(c => c.items.map(it => it.id || 0))) + 1;
   const bool = (v, def, errs, where) => { if (v === undefined) return def; if (typeof v === 'boolean') return v; errs.push(`${where}: not true/false, used ${def}`); return def; };
   const num = (v, lo, hi, step, def, errs, where) => {
     if (v === undefined) return def;
@@ -456,30 +498,36 @@ const Valid = (() => {
     return n;
   };
 
+  // id 0 means "needs one"; validateConfig assigns it once every valid id is known.
   function validateItem(raw, where, errs) {
     if (!isPlainObject(raw)) { errs.push(`${where}: dropped an item that was not an object`); return null; }
     const name = cleanString(raw.name, LIMITS.name);
     if (!name) { errs.push(`${where}: dropped an item with no name`); return null; }
     if (typeof raw.name === 'string' && raw.name.trim() !== name) errs.push(`${where}: shortened or cleaned name "${name}"`);
     const w = `${where} › ${name}`;
-    const it = { name, weight: num(raw.weight, 0, 10, 0.5, 3, errs, `${w} weight`), enabled: bool(raw.enabled, true, errs, `${w} enabled`) };
+    const it = { id: intId(raw.id), name, weight: num(raw.weight, 0, 10, 0.5, 3, errs, `${w} weight`), enabled: bool(raw.enabled, true, errs, `${w} enabled`) };
     for (const f of ['rare', 'hold', 'foot', 'custom']) { const b = bool(raw[f], false, errs, `${w} ${f}`); if (b) it[f] = true; }
     if (raw.kind !== undefined) { if (KINDS.includes(raw.kind)) it.kind = raw.kind; else { it.kind = 'static'; errs.push(`${w}: unknown kind, used static`); } }
     for (const [f, max] of [['say', LIMITS.say], ['one', LIMITS.name], ['many', LIMITS.say]]) { const s = cleanString(raw[f], max); if (s) it[f] = s; }
     return it;
   }
 
-  function validateCategory(raw, i, errs, seenIds) {
+  function validateCategory(raw, i, errs, seenIds, seenItems) {
     if (!isPlainObject(raw)) { errs.push(`Category ${i + 1}: dropped, not an object`); return null; }
-    const id = cleanId(raw.id);
+    const id = intId(raw.id);
     if (!id || seenIds.has(id)) { errs.push(`Category ${i + 1}: dropped, missing or duplicate id`); return null; }
     seenIds.add(id);
-    const label = cleanString(raw.label, LIMITS.name) || id;
+    const label = cleanString(raw.label, LIMITS.name) || `Category ${id}`;
     const role = ROLES.includes(raw.role) ? raw.role : (errs.push(`${label}: unknown role, used extra`), 'extra');
     let items = Array.isArray(raw.items) ? raw.items : (errs.push(`${label}: items missing`), []);
     if (items.length > LIMITS.items) { errs.push(`${label}: kept the first ${LIMITS.items} items`); items = items.slice(0, LIMITS.items); }
-    const seen = new Set(), clean = [];
-    items.forEach(r => { const it = validateItem(r, label, errs); if (!it) return; const k = it.name.toLowerCase(); if (seen.has(k)) { errs.push(`${label}: dropped duplicate "${it.name}"`); return; } seen.add(k); clean.push(it); });
+    const clean = [];
+    items.forEach(r => {
+      const it = validateItem(r, label, errs); if (!it) return;
+      if (it.id && seenItems.has(it.id)) { errs.push(`${label}: dropped "${it.name}", its id is already used`); return; }
+      if (it.id) seenItems.add(it.id);
+      clean.push(it);
+    });
     const n = clean.length;
     let min = Number.isInteger(raw.min) ? raw.min : (raw.min !== undefined && errs.push(`${label}: min not a whole number`), 0);
     let max = Number.isInteger(raw.max) ? raw.max : (raw.max !== undefined && errs.push(`${label}: max not a whole number`), 1);
@@ -494,11 +542,13 @@ const Valid = (() => {
     if (!isPlainObject(raw)) return { config: validateConfig(DEFAULT_CONFIG).config, errors: ['Settings were unreadable, defaults restored'], warnings };
     let cats = Array.isArray(raw.categories) ? raw.categories : [];
     if (cats.length > LIMITS.cats) { errs.push(`Kept the first ${LIMITS.cats} categories`); cats = cats.slice(0, LIMITS.cats); }
-    const seenIds = new Set();
-    const categories = cats.map((c, i) => validateCategory(c, i, errs, seenIds)).filter(Boolean);
+    const seenIds = new Set(), seenItems = new Set();
+    const categories = cats.map((c, i) => validateCategory(c, i, errs, seenIds, seenItems)).filter(Boolean);
     if (!categories.length) { errs.push('No usable categories, defaults restored'); return { config: validateConfig(DEFAULT_CONFIG).config, errors: errs, warnings }; }
-    const names = new Set(categories.flatMap(c => c.items.map(it => it.name)));
-    const moveNames = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.name)));
+    let next = Math.max(CUSTOM_ID_START - 1, ...seenItems) + 1;
+    for (const c of categories) for (const it of c.items) if (!it.id) { it.id = next++; errs.push(`${c.label} › ${it.name}: had no id, gave it ${it.id}`); }
+    const ids = new Set(categories.flatMap(c => c.items.map(it => it.id)));
+    const moveIds = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.id)));
     const rc = isPlainObject(raw.complexity) ? raw.complexity : (errs.push('Odds missing, defaults used'), {});
     const dc = DEFAULT_CONFIG.complexity;
     const oc = isPlainObject(rc.optionalCategoryChance) ? rc.optionalCategoryChance : {};
@@ -513,20 +563,21 @@ const Valid = (() => {
       optionalCategoryChance
     };
     const spice = ['mild', 'medium', 'spicy', 'custom'].includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
-    const pair = (a, b) => typeof a === 'string' && typeof b === 'string' && names.has(a) && names.has(b) && a !== b;
+    const pair = (a, b) => ids.has(intId(a)) && ids.has(intId(b)) && a !== b;
     let ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
-    const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1]));
+    const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1])).map(e => [e[0], e[1]]);
     if (excludes.length !== ex.length) errs.push(`Dropped ${ex.length - excludes.length} exclude rule(s) naming missing items`);
     const affinities = {}; let dropped = 0;
     if (isPlainObject(raw.affinities)) for (const [k, v] of Object.entries(raw.affinities)) {
-      if (!names.has(k) || !Array.isArray(v)) { dropped++; continue; }
-      const ok = v.filter(x => typeof x === 'string' && names.has(x) && x !== k).slice(0, 20); dropped += v.length - ok.length;
-      if (ok.length) affinities[k] = ok;
+      const kid = keyId(k);
+      if (!ids.has(kid) || !Array.isArray(v)) { dropped++; continue; }
+      const ok = v.filter(x => ids.has(intId(x)) && x !== kid).slice(0, 20); dropped += v.length - ok.length;
+      if (ok.length) affinities[kid] = ok;
     }
     if (dropped) errs.push(`Dropped ${dropped} affinity link(s) naming missing items`);
     let cb = Array.isArray(raw.combos) ? raw.combos : [];
     if (cb.length > LIMITS.combos) { errs.push(`Kept the first ${LIMITS.combos} combos`); cb = cb.slice(0, LIMITS.combos); }
-    const combos = cb.filter(x => isPlainObject(x) && moveNames.has(x.a) && moveNames.has(x.b) && x.a !== x.b)
+    const combos = cb.filter(x => isPlainObject(x) && moveIds.has(intId(x.a)) && moveIds.has(intId(x.b)) && x.a !== x.b)
       .map(x => ({ a: x.a, b: x.b, weight: clampNumber(x.weight, 0, 10, 0.5) ?? 1 }));
     if (combos.length !== cb.length) errs.push(`Dropped ${cb.length - combos.length} combo(s) naming missing moves`);
     for (const c of categories) {
@@ -536,12 +587,14 @@ const Valid = (() => {
     return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings };
   }
 
-  function validatePick(p, where, errs) {
+  function validatePick(p) {
     if (!isPlainObject(p)) return null;
-    const cat = cleanId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, 120);
+    const cat = intId(p.cat), name = cleanString(p.name, LIMITS.name), text = cleanString(p.text, 120);
     if (!cat || !name || !text) return null;
-    const out = { cat, name, text };
-    const t = cleanString(p.target, LIMITS.name); if (t) out.target = t;
+    const out = { cat };
+    if (intId(p.item)) out.item = p.item;   // missing only in history migrated from schema v1
+    out.name = name; out.text = text;
+    const t = cleanString(p.target, LIMITS.name); if (t) { out.target = t; if (intId(p.targetItem)) out.targetItem = p.targetItem; }
     return out;
   }
   function validateHistory(raw) {
@@ -553,10 +606,11 @@ const Valid = (() => {
       if (!isPlainObject(e) || !isPlainObject(e.picks) || typeof e.at !== 'number' || !Number.isFinite(e.at)) { errs.push('Dropped a damaged history entry'); continue; }
       const picks = {}; let bad = false;
       for (const [k, v] of Object.entries(e.picks).slice(0, LIMITS.cats)) {
-        if (!cleanId(k) || !Array.isArray(v)) { bad = true; continue; }
-        const ps = v.slice(0, 10).map(p => validatePick(p)).filter(p => p && p.cat === k);
+        const cat = keyId(k);
+        if (!cat || !Array.isArray(v)) { bad = true; continue; }
+        const ps = v.slice(0, 10).map(validatePick).filter(p => p && p.cat === cat);
         if (ps.length !== v.length) bad = true;
-        if (ps.length) picks[k] = ps;
+        if (ps.length) picks[cat] = ps;
       }
       if (bad) errs.push('Repaired a history entry');
       if (Object.keys(picks).length) history.push({ picks, combo: e.combo === true, at: e.at });
@@ -565,10 +619,10 @@ const Valid = (() => {
   }
   function validateLocks(raw, config, current) {
     if (!Array.isArray(raw)) return [];
-    return raw.slice(0, 30).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.name === l.name))
-      && (!current || (current.picks[l.cat] || []).some(p => p.name === l.name))).map(l => ({ cat: l.cat, name: l.name }));
+    return raw.slice(0, 30).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
+      && (!current || (current.picks[l.cat] || []).some(p => p.item === l.item))).map(l => ({ cat: l.cat, item: l.item }));
   }
-  return { validateConfig, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject };
+  return { validateConfig, validateHistory, validateLocks, clampNumber, cleanString, isPlainObject, nextItemId };
 })();
 
 // ===== 6. STORAGE =====
@@ -577,18 +631,86 @@ const Store = (() => {
   const K = { config: 'sprayPrompt.config', state: 'sprayPrompt.state', backup: 'sprayPrompt.config_corrupt_backup' };
   const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
-  const migrate = (version, cfg) => version === 0 ? cfg : cfg; // v0 = bare config with no envelope
+  const isObj = Valid.isPlainObject;
+  const oldCatId = k => Object.hasOwn(CAT, k) ? CAT[k] : 0;
+  // Schema v0 (bare config) and v1 used text category ids and referred to items by name.
+  // Default items are matched to their ids by today's names; a default item since renamed loses the user's weight.
+  // Custom items and categories get fresh ids. Anything else is left for validation to repair or drop.
+  function fromNames(cfg) {
+    if (!isObj(cfg) || !Array.isArray(cfg.categories)) return cfg;
+    const defIds = new Map(DEFAULT_CONFIG.categories.flatMap(c => c.items.map(it => [it.name.toLowerCase(), it.id])));
+    const catIds = new Map(), itemIds = new Map();
+    let next = CUSTOM_ID_START;
+    const categories = cfg.categories.map(c => {
+      if (!isObj(c)) return c;
+      const id = oldCatId(c.id) || next++; catIds.set(c.id, id);
+      const items = (Array.isArray(c.items) ? c.items : []).flatMap(it => {
+        if (!isObj(it) || typeof it.name !== 'string') return [it];
+        const iid = it.custom === true ? next++ : defIds.get(it.name.trim().toLowerCase());
+        if (!iid) return []; // a default item that no longer exists
+        itemIds.set(it.name, iid); return [{ ...it, id: iid }];
+      });
+      return { ...c, id, items };
+    });
+    const ref = n => itemIds.get(n) ?? null;
+    const out = { ...cfg, categories };
+    if (Array.isArray(cfg.excludes)) out.excludes = cfg.excludes.map(e => Array.isArray(e) ? e.map(ref) : e);
+    if (isObj(cfg.affinities)) out.affinities = Object.fromEntries(Object.entries(cfg.affinities).filter(([k]) => itemIds.has(k))
+      .map(([k, v]) => [ref(k), Array.isArray(v) ? v.map(ref).filter(Boolean) : v]));
+    if (Array.isArray(cfg.combos)) out.combos = cfg.combos.map(x => isObj(x) ? { ...x, a: ref(x.a), b: ref(x.b) } : x);
+    if (isObj(cfg.complexity) && isObj(cfg.complexity.optionalCategoryChance))
+      out.complexity = { ...cfg.complexity, optionalCategoryChance: Object.fromEntries(Object.entries(cfg.complexity.optionalCategoryChance)
+        .filter(([k]) => catIds.has(k)).map(([k, v]) => [catIds.get(k), v])) };
+    return out;
+  }
+  const migrate = (version, cfg) => version < 2 ? fromNames(cfg) : cfg;
+  // History saved before schema v2: text category keys, picks without item ids. Locks are dropped instead.
+  function historyFromNames(raw, config) {
+    if (!Array.isArray(raw)) return raw;
+    const byName = new Map(config.categories.flatMap(c => c.items.map(it => [it.name.toLowerCase(), it.id])));
+    return raw.map(e => {
+      if (!isObj(e) || !isObj(e.picks)) return e;
+      const picks = {};
+      for (const [k, ps] of Object.entries(e.picks)) {
+        const cat = oldCatId(k); if (!cat || !Array.isArray(ps)) continue;
+        picks[cat] = ps.map(p => isObj(p) ? { ...p, cat, item: typeof p.name === 'string' ? byName.get(p.name.toLowerCase()) : undefined } : p);
+      }
+      return { ...e, picks };
+    });
+  }
+  // Text and behaviour of default categories and items come from DEFAULT_CONFIG; the saved copy keeps only
+  // the user's choices (on/off, weight, pick counts, odds). Default items missing from the saved copy are added,
+  // and saved non-custom items that are no longer defaults are dropped. Rules (excludes, affinities, combos)
+  // also come from the defaults; saved rules survive only where they mention a custom item.
+  const OWNED = ['name', 'say', 'one', 'many', 'rare', 'hold', 'foot', 'kind'];
   function mergeWithDefaults(cfg) {
     const d = Valid.validateConfig(DEFAULT_CONFIG).config;
+    const defItems = new Map(d.categories.flatMap(c => c.items.map(it => [it.id, it])));
     for (const dc of d.categories) {
       const c = cfg.categories.find(x => x.id === dc.id);
       if (!c) { if (cfg.categories.length < LIMITS.cats) cfg.categories.push(dc); continue; }
-      for (const it of dc.items) if (!c.items.some(x => x.name.toLowerCase() === it.name.toLowerCase()) && c.items.length < LIMITS.items) c.items.push(it);
+      c.label = dc.label; c.role = dc.role; c.free = dc.free;
     }
-    const key = e => e.join('|');
-    const ex = new Set(cfg.excludes.map(key)); d.excludes.forEach(e => { if (!ex.has(key(e))) cfg.excludes.push(e); });
-    for (const [k, v] of Object.entries(d.affinities)) cfg.affinities[k] = [...new Set([...(cfg.affinities[k] || []), ...v])];
-    const cb = new Set(cfg.combos.map(x => x.a + '|' + x.b)); d.combos.forEach(x => { if (!cb.has(x.a + '|' + x.b)) cfg.combos.push(x); });
+    const present = new Set();
+    for (const c of cfg.categories) c.items = c.items.filter(it => {
+      if (it.custom) return true;
+      const di = defItems.get(it.id); if (!di) return false;
+      for (const f of OWNED) { if (di[f] === undefined) delete it[f]; else it[f] = di[f]; }
+      present.add(it.id); return true;
+    });
+    for (const dc of d.categories) {
+      const c = cfg.categories.find(x => x.id === dc.id);
+      if (c) for (const it of dc.items) if (!present.has(it.id) && c.items.length < LIMITS.items) c.items.push(it);
+    }
+    const custom = id => !defItems.has(id);
+    cfg.excludes = [...d.excludes, ...cfg.excludes.filter(e => e.some(custom))];
+    cfg.combos = [...d.combos, ...cfg.combos.filter(x => custom(x.a) || custom(x.b))];
+    const aff = { ...d.affinities };
+    for (const [k, v] of Object.entries(cfg.affinities)) {
+      const keep = custom(Number(k)) ? v : v.filter(custom);
+      if (keep.length) aff[k] = [...new Set([...(aff[k] || []), ...keep])];
+    }
+    cfg.affinities = aff;
     for (const [k, v] of Object.entries(d.complexity.optionalCategoryChance)) if (cfg.complexity.optionalCategoryChance[k] === undefined) cfg.complexity.optionalCategoryChance[k] = v;
     return Valid.validateConfig(cfg); // merged result is re-validated (limits, references)
   }
@@ -597,8 +719,9 @@ const Store = (() => {
     if (raw === null) return { ...mergeWithDefaults(Valid.validateConfig(DEFAULT_CONFIG).config), errors: [] };
     let parsed = null, cfg = null, note = null;
     try { parsed = JSON.parse(raw); } catch { note = 'Saved settings were not valid JSON'; }
-    if (parsed && Valid.isPlainObject(parsed)) {
+    if (parsed && isObj(parsed)) {
       if (parsed.schemaVersion === SCHEMA_VERSION) cfg = parsed.config;
+      else if (parsed.schemaVersion === 1) cfg = migrate(1, parsed.config);
       else if (parsed.schemaVersion === undefined && Array.isArray(parsed.categories)) cfg = migrate(0, parsed);
       else note = `Saved settings came from an unknown version (${String(parsed.schemaVersion).slice(0, 8)})`;
     } else if (!note) note = 'Saved settings had the wrong shape';
@@ -613,14 +736,15 @@ const Store = (() => {
   }
   function loadState(config) {
     let raw = null; try { raw = JSON.parse(get(K.state) || 'null'); } catch { raw = null; }
-    const r = Valid.isPlainObject(raw) ? raw : {};
-    const h = Valid.validateHistory(r.history);
-    return { history: h.history, locks: Valid.validateLocks(r.locks, config, h.history[0]), errors: h.errors };
+    const r = isObj(raw) ? raw : {};
+    const current = r.schemaVersion === SCHEMA_VERSION;
+    const h = Valid.validateHistory(current ? r.history : historyFromNames(r.history, config));
+    return { history: h.history, locks: current ? Valid.validateLocks(r.locks, config, h.history[0]) : [], errors: h.errors };
   }
-  function saveState(history, locks) { set(K.state, JSON.stringify({ history: history.slice(0, LIMITS.history), locks })); }
+  function saveState(history, locks) { set(K.state, JSON.stringify({ schemaVersion: SCHEMA_VERSION, history: history.slice(0, LIMITS.history), locks })); }
   const pushHistory = (history, p) => [p, ...history].slice(0, LIMITS.history);
   function reset() { try { localStorage.removeItem(K.config); } catch {} }
-  return { loadConfig, saveConfig, loadState, saveState, pushHistory, mergeWithDefaults, reset, K };
+  return { loadConfig, saveConfig, loadState, saveState, pushHistory, mergeWithDefaults, migrate, historyFromNames, reset, K };
 })();
 
 // ===== 7. STATE =====
@@ -703,7 +827,7 @@ const Render = (() => {
       field('cx-rare', 'Rare item chance', cx.rareChance, 0, 1, 0.05, 'rareChance'),
       field('cx-boost', 'Coherence boost', cx.coherenceBoost, 1, 5, 0.5, 'coherenceBoost'),
       ...cfg.categories.filter(c => c.min === 0).map(c => field('cx-opt-' + c.id, `${c.label} appears`, cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE, 0, 1, 0.05, 'opt:' + c.id)));
-    const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => d.dataset.cat)); cats.replaceChildren();
+    const cats = $('cats'); const open = new Set([...cats.querySelectorAll('details[open]')].map(d => Number(d.dataset.cat))); cats.replaceChildren();
     for (const c of cfg.categories) {
       const on = c.items.filter(i => i.enabled && i.weight > 0).length;
       const body = el('div', {}, [
@@ -751,17 +875,17 @@ const Events = (() => {
   function onSheetClick(e) {
     const b = e.target.closest('[data-act],[data-close]'); if (!b) return;
     if (b.hasAttribute('data-close')) return setState({ view: state.view === 'settings' ? 'tweak' : 'main' });
-    const cat = b.dataset.cat, idx = Number(b.dataset.idx);
+    const cat = Number(b.dataset.cat), idx = Number(b.dataset.idx);
     switch (b.dataset.act) {
       case 'lock': {
-        const p = state.current.picks[cat]?.[idx]; if (!p) return;
-        const has = state.locks.some(l => l.cat === cat && l.name === p.name);
-        return setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.name === p.name)) : [...state.locks, { cat, name: p.name }] });
+        const p = state.current.picks[cat]?.[idx]; if (!p || !p.item) return;
+        const has = state.locks.some(l => l.cat === cat && l.item === p.item);
+        return setState({ locks: has ? state.locks.filter(l => !(l.cat === cat && l.item === p.item)) : [...state.locks, { cat, item: p.item }] });
       }
       case 'reroll': {
         const old = state.current.picks[cat]?.[idx]; const next = Gen.rerollOne(state.config, state.current, cat, idx);
         if (!next) { b.textContent = 'No other option'; return; }
-        return setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.name === old?.name)) });
+        return setState({ current: next, history: [next, ...state.history.slice(1)], locks: state.locks.filter(l => !(l.cat === cat && l.item === old?.item)) });
       }
       case 'restore': { const p = state.history[idx]; if (p) setState({ current: p, history: [p, ...state.history.filter((_, i) => i !== idx)], locks: [], view: 'main' }); return; }
       case 'spice': { const d = draft(); d.spice = b.dataset.v; const pr = SPICE_PRESETS[b.dataset.v]; Object.assign(d.complexity, pr, { optionalCategoryChance: { ...d.complexity.optionalCategoryChance, ...pr.optionalCategoryChance } }); return setState({ config: d }); }
@@ -770,7 +894,7 @@ const Events = (() => {
     }
   }
   function onSheetChange(e) {
-    const t = e.target, act = t.dataset.act, cat = t.dataset.cat, idx = Number(t.dataset.idx); if (!act) return;
+    const t = e.target, act = t.dataset.act, cat = Number(t.dataset.cat), idx = Number(t.dataset.idx); if (!act) return;
     const d = draft(), c = d.categories.find(x => x.id === cat);
     if (act === 'catOn' && c) { c.enabled = t.checked === true; return setState({ config: d }); }
     if (act === 'itemOn' && c?.items[idx]) { c.items[idx].enabled = t.checked === true; return setState({ config: d }); }
@@ -783,22 +907,23 @@ const Events = (() => {
     }
     if (act === 'cx') {
       const path = t.dataset.path, lo = Number(t.min), hi = Number(t.max), v = readNum(t, lo, hi, path === 'maxAttributes');
-      const cur = path.startsWith('opt:') ? (d.complexity.optionalCategoryChance[path.slice(4)] ?? DEFAULT_OPTIONAL_CHANCE) : d.complexity[path];
+      const opt = path.startsWith('opt:') ? Number(path.slice(4)) : 0;
+      const cur = opt ? (d.complexity.optionalCategoryChance[opt] ?? DEFAULT_OPTIONAL_CHANCE) : d.complexity[path];
       if (v === null) { showErr(t.id, `Enter a number from ${lo} to ${hi}`); t.value = cur; return; }
       showErr(t.id, '');
-      if (path.startsWith('opt:')) d.complexity.optionalCategoryChance[path.slice(4)] = v; else d.complexity[path] = v;
+      if (opt) d.complexity.optionalCategoryChance[opt] = v; else d.complexity[path] = v;
       d.spice = 'custom'; return setState({ config: d });
     }
   }
   function onSheetInput(e) { const t = e.target; if (t.dataset.act === 'weight') { const o = $(`wo-${t.dataset.cat}-${t.dataset.idx}`); if (o) o.textContent = t.value; } }
   function onSubmit(e) {
     const f = e.target.closest('form[data-act=add]'); if (!f) return; e.preventDefault();
-    const cat = f.dataset.cat, input = $('add-' + cat), name = Valid.cleanString(input.value, LIMITS.name);
+    const cat = Number(f.dataset.cat), input = $('add-' + cat), name = Valid.cleanString(input.value, LIMITS.name);
     const d = draft(), c = d.categories.find(x => x.id === cat); if (!c) return;
     if (!name) return showErr('add-' + cat, 'Type a name first');
     if (d.categories.some(x => x.items.some(it => it.name.toLowerCase() === name.toLowerCase()))) return showErr('add-' + cat, 'That name is already used');
     if (c.items.length >= LIMITS.items) return showErr('add-' + cat, `A category holds at most ${LIMITS.items} items`);
-    c.items.push({ name, weight: 3, enabled: true, custom: true });
+    c.items.push({ id: Valid.nextItemId(d), name, weight: 3, enabled: true, custom: true });
     setState({ config: d });
   }
   let resetArmed = false;
@@ -829,31 +954,37 @@ const Events = (() => {
 function runSelfTest(n = 10000) {
   const out = [], fail = [];
   const ok = (cond, msg) => { if (!cond) fail.push(msg); };
+  const clone = x => JSON.parse(JSON.stringify(x));
   const base = Valid.validateConfig(DEFAULT_CONFIG).config;
+  ok(Valid.validateConfig(DEFAULT_CONFIG).errors.length === 0, `DEFAULT_CONFIG needs repair: ${Valid.validateConfig(DEFAULT_CONFIG).errors[0]}`);
+  ok(base.excludes.length === DEFAULT_CONFIG.excludes.length && base.combos.length === DEFAULT_CONFIG.combos.length, 'DEFAULT_CONFIG has rules naming missing ids');
+  ok(base.categories.every(c => c.items.every(it => it.id < CUSTOM_ID_START)), 'a default item id is in the custom range');
+  const CRIMP = 101, SLOPER = 102;
   const rng = Rand.seeded(42);
   for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
-    const cfg = JSON.parse(JSON.stringify(base));
+    const cfg = clone(base);
     Object.assign(cfg.complexity, pr, { optionalCategoryChance: pr.optionalCategoryChance });
-    cfg.categories[0].items.find(x => x.name === 'Crimp').enabled = false;   // disabled never appears
-    cfg.categories[0].items.find(x => x.name === 'Sloper').weight = 0;       // zero weight never appears
+    cfg.categories[0].items.find(x => x.id === CRIMP).enabled = false;   // disabled never appears
+    cfg.categories[0].items.find(x => x.id === SLOPER).weight = 0;       // zero weight never appears
     let attrs = 0, combos = 0, rares = 0, twists = 0; const freq = {};
-    const rareNames = new Set(cfg.categories.flatMap(c => c.items.filter(i => i.rare).map(i => i.name)));
+    const rareIds = new Set(cfg.categories.flatMap(c => c.items.filter(i => i.rare).map(i => i.id)));
     for (let i = 0; i < n; i++) {
       const p = Gen.generate(cfg, {}, rng);
-      const all = Object.values(p.picks).flat(), names = new Set(all.map(x => x.name));
+      const all = Object.values(p.picks).flat(), ids = new Set(all.map(x => x.item));
       let a = 0;
       for (const c of cfg.categories) {
         const k = (p.picks[c.id] || []).length;
-        ok(k <= c.max, `${name}: ${c.id} over max`);
-        if (c.min > 0) ok(k >= c.min, `${name}: ${c.id} under min`);
+        ok(k <= c.max, `${name}: ${c.label} over max`);
+        if (c.min > 0) ok(k >= c.min, `${name}: ${c.label} under min`);
         if (!c.free) a += k;
       }
       ok(a <= cfg.complexity.maxAttributes, `${name}: over maxAttributes`);
-      ok(!names.has('Crimp') && !names.has('Sloper'), `${name}: disabled or zero-weight item rolled`);
-      for (const [x, y] of cfg.excludes) ok(!(names.has(x) && names.has(y)), `${name}: excluded pair ${x} + ${y}`);
-      for (const m of p.picks.moves || []) if (m.target) ok(!/crimp|sloper/.test(m.target), `${name}: target used disabled hold`);
-      attrs += a; if (p.combo) combos++; if (all.some(x => rareNames.has(x.name))) rares++; if (p.picks.twist) twists++;
-      for (const h of p.picks.holds || []) freq[h.name] = (freq[h.name] || 0) + 1;
+      ok(all.every(x => Number.isInteger(x.item)), `${name}: pick without an item id`);
+      ok(!ids.has(CRIMP) && !ids.has(SLOPER), `${name}: disabled or zero-weight item rolled`);
+      for (const [x, y] of cfg.excludes) ok(!(ids.has(x) && ids.has(y)), `${name}: excluded pair ${x} + ${y}`);
+      for (const m of p.picks[CAT.moves] || []) if (m.target) ok(!/crimp|sloper/.test(m.target) && Number.isInteger(m.targetItem), `${name}: bad target ${m.target}`);
+      attrs += a; if (p.combo) combos++; if (all.some(x => rareIds.has(x.item))) rares++; if (p.picks[CAT.twist]) twists++;
+      for (const h of p.picks[CAT.holds] || []) freq[h.name] = (freq[h.name] || 0) + 1;
     }
     out.push(`${name.padEnd(7)} avg attributes ${(attrs / n).toFixed(2)}  combo ${(100 * combos / n).toFixed(1)}%  rare ${(100 * rares / n).toFixed(1)}%  twist ${(100 * twists / n).toFixed(1)}%`);
     if (name === 'mild') ok(attrs / n >= 2 && attrs / n <= 3.2, `mild avg attributes ${(attrs / n).toFixed(2)} outside 2–3.2`);
@@ -865,14 +996,17 @@ function runSelfTest(n = 10000) {
   }
   // Validation cases: result must always be valid (re-validates clean) and rollable.
   const huge = 'x'.repeat(10240);
+  const holds = base.categories[0];
   const bad = {
     null: null, string: 'hello', nanWeights: { ...base, categories: base.categories.map(c => ({ ...c, items: c.items.map((it, i) => ({ ...it, weight: [NaN, -5, 1e9, 'abc'][i % 4] })) })) },
     minOverMax: { ...base, categories: base.categories.map(c => ({ ...c, min: 9, max: 1 })) },
-    emptyName: { ...base, categories: [{ ...base.categories[0], items: [{ name: '' }, { name: '  ' }, { name: 'Crimp', weight: 2 }] }] },
-    hugeName: { ...base, categories: [{ ...base.categories[0], items: [{ name: huge, weight: 2 }] }] },
-    danglingExclude: { ...base, excludes: [['Nope', 'Crimp'], ['Crimp']], affinities: { Ghost: ['Crimp'], Crimp: ['Ghost'] }, combos: [{ a: 'Ghost', b: 'Pogo' }] },
-    allDisabled: { ...base, categories: base.categories.map(c => c.id === 'holds' ? { ...c, items: c.items.map(i => ({ ...i, enabled: false })) } : c) },
-    badTypes: { ...base, spice: 7, complexity: { maxAttributes: 'many', extraPickChance: 4, optionalCategoryChance: { ghost: 1, scale: -1 } }, categories: [{ id: 'BAD ID', items: [] }, ...base.categories, 'junk', { ...base.categories[0] }] }
+    emptyName: { ...base, categories: [{ ...holds, items: [{ id: 1, name: '' }, { id: 2, name: '  ' }, { id: CRIMP, name: 'Crimp', weight: 2 }] }] },
+    hugeName: { ...base, categories: [{ ...holds, items: [{ id: 1, name: huge, weight: 2 }] }] },
+    danglingExclude: { ...base, excludes: [[99999, CRIMP], [CRIMP], ['Crimp', 'Sloper']], affinities: { 99999: [CRIMP], [CRIMP]: [99999, 'x'], junk: [CRIMP] }, combos: [{ a: 99999, b: 305 }, { a: 'Dyno', b: 'Pogo' }] },
+    allDisabled: { ...base, categories: base.categories.map(c => c.id === CAT.holds ? { ...c, items: c.items.map(i => ({ ...i, enabled: false })) } : c) },
+    badTypes: { ...base, spice: 7, complexity: { maxAttributes: 'many', extraPickChance: 4, optionalCategoryChance: { 999: 1, [CAT.scale]: -1 } }, categories: [{ id: 'holds', items: [] }, { id: 1.5, items: [] }, ...base.categories, 'junk', { ...holds }] },
+    missingIds: { ...base, categories: [{ ...holds, items: [{ name: 'A' }, { name: 'B', id: 'x' }, { name: 'C', id: -3 }, ...holds.items] }, ...base.categories.slice(1)] },
+    duplicateIds: { ...base, categories: [{ ...holds, items: [...holds.items, { id: CRIMP, name: 'Crimp again' }] }, { ...base.categories[1], items: [...base.categories[1].items, { id: 305, name: 'Not pogo' }] }, ...base.categories.slice(2)] }
   };
   for (const [k, raw] of Object.entries(bad)) {
     let r; try { r = Valid.validateConfig(raw); } catch (e) { fail.push(`validate threw on ${k}: ${e.message}`); continue; }
@@ -880,12 +1014,77 @@ function runSelfTest(n = 10000) {
     ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
     try { for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
     ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= 0 && i.weight <= 10)), `${k}: out-of-range values survived`);
+    const ids = r.config.categories.flatMap(c => c.items.map(i => i.id));
+    ok(ids.every(i => Number.isInteger(i) && i > 0) && new Set(ids).size === ids.length, `${k}: item ids not unique positive integers`);
   }
   ok(Valid.validateConfig(bad.allDisabled).warnings.length > 0, 'allDisabled: no warning');
-  const fv = Valid.validateHistory([{ at: 'x' }, null, { at: 1, picks: { holds: [{ cat: 'holds', name: 'Crimp', text: 'crimps' }, 5] } }, { at: 2, picks: 'no' }]);
-  ok(fv.history.length === 1 && fv.history[0].picks.holds.length === 1, 'malformed history not cleaned');
+  { const r = Valid.validateConfig(bad.missingIds); ok(r.errors.filter(e => /had no id/.test(e)).length === 3 && r.config.categories[0].items.slice(0, 3).every(i => i.id >= CUSTOM_ID_START), 'missingIds: ids not assigned from the custom range'); }
+  { const r = Valid.validateConfig(bad.danglingExclude).config; ok(r.excludes.length === 0 && r.combos.length === 0 && Object.keys(r.affinities).length === 0, 'danglingExclude: dangling or name-based rules survived'); }
+
+  // Merge: default items take text and flags from the code, keep the user's weight and on/off; stale rules are replaced.
+  {
+    const saved = clone(base), crimp = saved.categories[0].items.find(i => i.id === CRIMP);
+    Object.assign(crimp, { name: 'Old crimp', many: 'old crimps', weight: 9, enabled: false, rare: true });
+    saved.categories[0].label = 'Old label';
+    saved.categories[0].items.push({ id: 450, name: 'Retired default', weight: 3, enabled: true }, { id: CUSTOM_ID_START + 4, name: 'My hold', weight: 2, enabled: true, custom: true });
+    saved.categories[3].items = saved.categories[3].items.filter(i => i.id !== 403);
+    saved.excludes = [[CRIMP, SLOPER], [CRIMP, CUSTOM_ID_START + 4]];
+    saved.combos = saved.combos.map(x => ({ ...x, weight: 10 }));
+    const m = Store.mergeWithDefaults(Valid.validateConfig(saved).config);
+    const c0 = m.config.categories[0], mc = c0.items.find(i => i.id === CRIMP);
+    ok(m.errors.length === 0, `merge: errors ${m.errors[0]}`);
+    ok(mc.name === 'Crimp' && mc.many === undefined && !mc.rare && mc.weight === 9 && mc.enabled === false, 'merge: default text not restored or user tuning lost');
+    ok(c0.label === 'Hold types', 'merge: category label not restored');
+    ok(!c0.items.some(i => i.id === 450) && c0.items.some(i => i.id === CUSTOM_ID_START + 4), 'merge: retired default kept or custom item lost');
+    ok(m.config.categories[3].items.some(i => i.id === 403), 'merge: missing default item not added');
+    ok(!m.config.excludes.some(e => e[0] === CRIMP && e[1] === SLOPER) && m.config.excludes.some(e => e[1] === CUSTOM_ID_START + 4) && m.config.excludes.length === base.excludes.length + 1, 'merge: excludes not rebuilt from defaults plus custom rules');
+    ok(m.config.combos.every(x => x.weight !== 10), 'merge: stale combo weights kept');
+    ok(Valid.validateConfig(Store.mergeWithDefaults(clone(m.config)).config).errors.length === 0 && JSON.stringify(Store.mergeWithDefaults(clone(m.config)).config) === JSON.stringify(m.config), 'merge: not idempotent');
+  }
+
+  // Migration from schema v1 (text ids, references by name).
+  {
+    const nameOf = new Map(base.categories.flatMap(c => c.items.map(i => [i.id, i.name])));
+    const oldId = Object.fromEntries(Object.entries(CAT).map(([k, v]) => [v, k]));
+    const v1 = {
+      spice: 'custom',
+      categories: base.categories.map(c => ({ ...c, id: oldId[c.id], items: c.items.map(({ id, ...it }) => it) })),
+      complexity: { ...base.complexity, optionalCategoryChance: { qualities: 0.9, scale: 0.35, line: 0.3, twist: 0.12 } },
+      excludes: base.excludes.map(e => e.map(i => nameOf.get(i))),
+      affinities: Object.fromEntries(Object.entries(base.affinities).map(([k, v]) => [nameOf.get(Number(k)), v.map(i => nameOf.get(i))])),
+      combos: base.combos.map(x => ({ ...x, a: nameOf.get(x.a), b: nameOf.get(x.b) }))
+    };
+    v1.categories[0].items.find(i => i.name === 'Pinch').weight = 8;
+    v1.categories[0].items.push({ name: 'Tufa', weight: 4, enabled: true, custom: true }, { name: 'Long gone', weight: 4, enabled: true });
+    v1.categories[2].items.push({ name: 'Mega dyno', weight: 4, enabled: true, custom: true });
+    v1.excludes.push(['Tufa', 'Mega dyno']); v1.affinities.Tufa = ['Compression'];
+    const v = Valid.validateConfig(Store.migrate(1, clone(v1))), m = Store.mergeWithDefaults(v.config), cfg = m.config;
+    ok(v.errors.length === 0 && m.errors.length === 0, `migrate v1: errors ${v.errors[0] || m.errors[0]}`);
+    ok(cfg.categories.map(c => c.id).join() === base.categories.map(c => c.id).join(), 'migrate v1: category ids not mapped');
+    const h = cfg.categories[0].items, tufa = h.find(i => i.name === 'Tufa'), mega = cfg.categories[2].items.find(i => i.name === 'Mega dyno');
+    ok(h.find(i => i.id === 103).weight === 8, 'migrate v1: user weight lost');
+    ok(tufa && tufa.id >= CUSTOM_ID_START && mega && mega.id >= CUSTOM_ID_START && tufa.id !== mega.id, 'migrate v1: custom items not given custom ids');
+    ok(!h.some(i => i.name === 'Long gone'), 'migrate v1: unknown default item kept');
+    ok(cfg.excludes.some(e => e[0] === tufa.id && e[1] === mega.id) && cfg.affinities[tufa.id]?.[0] === 202, 'migrate v1: custom rules not mapped to ids');
+    ok(cfg.complexity.optionalCategoryChance[CAT.qualities] === 0.9, 'migrate v1: category odds not mapped');
+    const hist = Valid.validateHistory(Store.historyFromNames([{ at: 1, combo: false, picks: { holds: [{ cat: 'holds', name: 'Crimp', text: 'crimps' }], moves: [{ cat: 'moves', name: 'Ghost move', text: 'a ghost move' }], ghost: [{ cat: 'ghost', name: 'x', text: 'x' }] } }], cfg));
+    const e = hist.history[0];
+    ok(e && e.picks[CAT.holds][0].item === CRIMP && e.picks[CAT.moves][0].item === undefined && !e.picks.ghost, 'migrate v1: history not mapped to ids');
+    ok(e && Fmt.toText(cfg, e).includes('a ghost move'), 'migrate v1: unmatched history pick lost its text');
+  }
+
+  // Display uses current text where the ids still exist, stored text otherwise.
+  {
+    const p = { at: 1, combo: false, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Old', text: 'old crimps' }], [CAT.moves]: [{ cat: CAT.moves, item: 303, name: 'Dyno', text: 'a jump', target: 'an old crimp', targetItem: 103 }], 77: [{ cat: 77, item: 99999, name: 'Gone', text: 'gone thing' }] } };
+    const t = Fmt.toText(base, p);
+    ok(t.includes('on crimps') && t.includes('a dyno to a pinch') && t.includes('Also: gone thing.'), `live text: got "${t}"`);
+    ok(Fmt.toChips(base, p, [{ cat: CAT.holds, item: CRIMP }])[0].locked, 'live text: lock by id not shown');
+  }
+
+  const fv = Valid.validateHistory([{ at: 'x' }, null, { at: 1, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }, 5], holds: [] } }, { at: 2, picks: 'no' }]);
+  ok(fv.history.length === 1 && fv.history[0].picks[CAT.holds].length === 1, 'malformed history not cleaned');
   ok(Valid.validateHistory('nope').history.length === 0, 'non-array history kept');
-  out.push('', `validation cases: ${Object.keys(bad).length + 2}`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
+  out.push('', `validation cases: ${Object.keys(bad).length + 6}`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
   const text = out.join('\n'); console.log(text); return { text, failures: fail };
 }
 window.runSelfTest = runSelfTest;
