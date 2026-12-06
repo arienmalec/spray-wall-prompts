@@ -9,9 +9,9 @@ A single-page app that rolls random set prompts for a spray wall or training boa
 ## Commands
 
 - **Run locally:** open `index.html` in a browser. Any static server also works (`python3 -m http.server`).
-- **Self-test in a browser:** add `#selftest` to the URL. It runs `runSelfTest()`, which does 10,000 seeded rolls per spice preset plus the validation cases, and prints the results on the page. A hash is used rather than `?test` because the claude.ai artifact viewer strips query strings. `window.runSelfTest()` can also be called from the console.
-- **Self-test headless:** `node selftest.js`. It stubs the browser globals and exits 1 if any check fails. It depends on the script ending with `start();` followed by the closing `}` of the wrapping block. Keep that shape, or update `selftest.js`.
-- **Deploy:** `./deploy.sh "message"` runs the self-test, then commits all changes, pushes to `main`, waits for the Actions run and prints the live URL (https://arienmalec.github.io/spray-wall-prompts/). Any push to `main` deploys through `.github/workflows/pages.yml`, which runs `node selftest.js` first and does not publish if it fails. It publishes only `index.html`. If you add another file the page needs, also copy it in the workflow's "Stage site" step.
+- **Self-test in a browser:** add `#selftest` to the URL. It runs `runSelfTest()`, which does 10,000 seeded rolls per spice preset plus the validation cases, and prints the results on the page. A hash is used rather than `?test` because the claude.ai artifact viewer strips query strings. From the console, `runSelfTest(rolls, seed)` returns `{text, failures}`.
+- **Self-test headless:** `node selftest.js`. It stubs the browser globals and exits 1 if any check fails. `--seed S` runs with seed S, `--seeds N` runs seeds 1 to N and lists the ones that fail, and `--n R` sets the rolls per preset. It depends on the script ending with `start();` followed by the closing `}` of the wrapping block. Keep that shape, or update `selftest.js`.
+- **Deploy:** `./deploy.sh "message"` runs the self-test (seed 42, then seeds 1–20), then commits all changes, pushes to `main`, waits for the Actions run and prints the live URL (https://arienmalec.github.io/spray-wall-prompts/). Any push to `main` deploys through `.github/workflows/pages.yml`, which runs the same self-tests first and does not publish if they fail. It publishes only `index.html`. If you add another file the page needs, also copy it in the workflow's "Stage site" step.
 
 ## Architecture
 
@@ -46,6 +46,16 @@ The script is wrapped in one `{ ... }` block and split into 11 numbered sections
 - Stored state is `{schemaVersion: 2, history, locks}` (`STATE_VERSION` in Store, separate from `SCHEMA_VERSION`). A change to either stored shape needs a version bump and a step in `Store.fromStored`. v0/v1 used text category ids (the keys of `CAT`) and name references: `Store.fromNames` and `Store.historyFromNames` convert them by matching today's default item names, and old locks are dropped. v0–v2 stored the full config, which is validated and then reduced to overrides. An unknown version or unparseable data falls back to the defaults and keeps the raw text under `sprayPrompt.config_corrupt_backup`.
 - `validateOverrides` follows the same rules as `validateConfig`: it repairs, drops unknown keys, and is idempotent. When you add a config field, handle it in `validateConfig`, in `validateOverrides` if users can change it, and in `toOverrides`/`fromOverrides`, and add a bad-input case to `runSelfTest`. Only items with `custom: true` can be removed in the UI.
 - Booleans that are missing take their default; booleans of the wrong type are reported as repairs.
+
+## Deterministic tests
+
+The self-test is deterministic: run it twice with the same seed and you get the same result. Its assertions must also hold for **every** seed. The seed is there to make a failure reproducible, not to make a test pass.
+
+- **All randomness goes through an `rng` argument.** `Gen.generate`, `Gen.rerollOne` and the `Rand` helpers take one and default to `Math.random` only for the app. Any new code that draws a random number must accept an `rng` and pass it down. While `runSelfTest` runs, `Math.random` throws, so a forgotten `rng` fails the test with "unseeded Math.random" instead of making it flaky.
+- **One stream per test.** Inside `runSelfTest`, get a generator with `rngFor('a unique label')`. Never share one between test blocks. Each label is hashed with the seed, so adding, removing or reordering a test doesn't change the numbers any other test draws.
+- **Assert properties, not outcomes.** Check what must be true for any draw: limits respected, excluded pairs never together, a target that exists. Don't check what one seed happened to produce. Statistical checks (average attributes, hold frequency) need bounds wide enough to pass for any seed at the default number of rolls. Remember edge cases the random draw can reach rarely, such as a foot-only hold that can't be a target.
+- **Check new tests across seeds.** Run `node selftest.js --seeds 100` before committing a test that involves randomness. A failure prints its seed; reproduce it with `node selftest.js --seed S`. In the browser, use `runSelfTest(10000, S)`.
+- **What isn't seeded:** `generate` stamps `at` with `Date.now()`. Don't assert on it; the determinism test compares picks only.
 
 ## UI constraint
 

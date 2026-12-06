@@ -640,9 +640,15 @@ const Valid = (() => {
     const combos = cb.filter(x => isPlainObject(x) && moveIds.has(intId(x.a)) && moveIds.has(intId(x.b)) && x.a !== x.b)
       .map(x => ({ a: x.a, b: x.b, weight: clampTo(x.weight, RANGES.weight) ?? DEFAULT_COMBO_WEIGHT }));
     if (combos.length !== cb.length) errs.push(`Dropped ${cb.length - combos.length} combo(s) naming missing moves`);
+    // Weight 0 means "never": a category with nothing pickable is skipped, never repaired, so say so.
+    // Rare items don't count for required categories (most rolls can't use them) but do for optional ones.
     for (const c of categories) {
-      if (c.enabled && c.min > 0 && !c.items.some(it => it.enabled && it.weight > 0 && !it.rare))
+      if (!c.enabled) continue;
+      const chance = complexity.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE;
+      if (c.min > 0 && !c.items.some(it => it.enabled && it.weight > 0 && !it.rare))
         warnings.push(`${c.label} needs at least one pick but has no enabled item with weight above 0, so it will be skipped.`);
+      else if (c.min === 0 && chance > 0 && !c.items.some(it => it.enabled && it.weight > 0))
+        warnings.push(`${c.label} is set to appear ${Math.round(chance * 100)}% of the time but has no enabled item with weight above 0, so it never will.`);
     }
     return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings };
   }
@@ -1113,8 +1119,22 @@ const Events = (() => {
 
 // ===== 10. DEV CHECKS =====
 // Open the page with #selftest. Rolls 10,000 prompts per spice preset and runs validation cases.
-function runSelfTest(n = 10000) {
-  const out = [], fail = [];
+// Deterministic: every random draw comes from `seed`, so a failure reproduces with runSelfTest(n, seed).
+// Math.random throws while it runs, so code that forgets to pass its rng fails the test instead of
+// making it flaky. Assertions must hold for every seed (node selftest.js --seeds N checks many).
+function runSelfTest(n = 10000, seed = 42) {
+  const realRandom = Math.random;
+  Math.random = () => { throw new Error('unseeded Math.random: pass the rng through'); };
+  try { return selfTestBody(n, seed); }
+  catch (e) { const text = `seed ${seed}\nFAILED (1):\n  self-test threw ${e.message}`; return { text, failures: [text] }; }
+  finally { Math.random = realRandom; }
+}
+// FNV-1a: a stable 32-bit hash of a test's label.
+const labelHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193); return h >>> 0; };
+function selfTestBody(n, seed) {
+  const out = [`seed ${seed}`], fail = [];
+  // One independent stream per test, keyed by label, so adding or reordering tests never shifts another's draws.
+  const rngFor = label => Rand.seeded(seed ^ labelHash(label));
   const ok = (cond, msg) => { if (!cond) fail.push(msg); };
   const clone = x => JSON.parse(JSON.stringify(x));
   const base = Valid.validateConfig(DEFAULT_CONFIG).config;
@@ -1132,9 +1152,8 @@ function runSelfTest(n = 10000) {
   ok(idProblems(DEFAULT_CONFIG, RETIRED_IDS).length === 0, `DEFAULT_CONFIG ids: ${idProblems(DEFAULT_CONFIG, RETIRED_IDS).join('; ')}`);
   ok(idProblems(DEFAULT_CONFIG, { categories: [CAT.line], items: [101] }).length === 1, 'retired id check does not fire');
   const CRIMP = 101, SLOPER = 102;
-  const rng = Rand.seeded(42);
   for (const [name, pr] of Object.entries(SPICE_PRESETS)) {
-    const cfg = clone(base);
+    const rng = rngFor('spice ' + name), cfg = clone(base);
     Object.assign(cfg.complexity, pr, { optionalCategoryChance: pr.optionalCategoryChance });
     cfg.categories[0].items.find(x => x.id === CRIMP).enabled = false;   // disabled never appears
     cfg.categories[0].items.find(x => x.id === SLOPER).weight = 0;       // zero weight never appears
@@ -1184,12 +1203,27 @@ function runSelfTest(n = 10000) {
     let r; try { r = Valid.validateConfig(raw); } catch (e) { fail.push(`validate threw on ${k}: ${e.message}`); continue; }
     const again = Valid.validateConfig(r.config);
     ok(again.errors.length === 0, `${k}: repaired config not clean (${again.errors[0]})`);
-    try { for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
+    try { const rng = rngFor('bad config ' + k); for (let i = 0; i < 200; i++) Gen.generate(r.config, {}, rng); } catch (e) { fail.push(`${k}: generate threw ${e.message}`); }
     ok(r.config.categories.every(c => c.items.every(i => i.name.length <= LIMITS.name && i.weight >= RANGES.weight.min && i.weight <= RANGES.weight.max)), `${k}: out-of-range values survived`);
     const ids = r.config.categories.flatMap(c => c.items.map(i => i.id));
     ok(ids.every(i => Number.isInteger(i) && i > 0) && new Set(ids).size === ids.length, `${k}: item ids not unique positive integers`);
   }
   ok(Valid.validateConfig(bad.allDisabled).warnings.length > 0, 'allDisabled: no warning');
+  ok(Valid.validateConfig(DEFAULT_CONFIG).warnings.length === 0, `DEFAULT_CONFIG warns: ${Valid.validateConfig(DEFAULT_CONFIG).warnings[0]}`);
+
+  // An optional category whose items all have weight 0 warns while it is set to appear, and never appears.
+  {
+    const cfg = clone(base); cfg.complexity.optionalCategoryChance[CAT.scale] = 0.35;
+    const scale = cfg.categories.find(c => c.id === CAT.scale); scale.items.forEach(i => { i.weight = 0; });
+    const w = Valid.validateConfig(cfg).warnings;
+    ok(w.length === 1 && w[0].startsWith(`${scale.label} is set to appear 35%`), `zero-weight optional: warnings ${JSON.stringify(w)}`);
+    const rng = rngFor('zero-weight optional'); let seen = 0; for (let i = 0; i < 500; i++) if (Gen.generate(cfg, {}, rng).picks[CAT.scale]) seen++;
+    ok(seen === 0, `zero-weight optional: appeared in ${seen} of 500 rolls`);
+    cfg.complexity.optionalCategoryChance[CAT.scale] = 0;
+    ok(Valid.validateConfig(cfg).warnings.length === 0, 'zero-weight optional: warns although set to 0%');
+    scale.enabled = false; cfg.complexity.optionalCategoryChance[CAT.scale] = 0.35;
+    ok(Valid.validateConfig(cfg).warnings.length === 0, 'zero-weight optional: warns although the category is off');
+  }
   { const r = Valid.validateConfig(bad.missingIds); ok(r.errors.filter(e => /had no id/.test(e)).length === 3 && r.config.categories[0].items.slice(0, 3).every(i => i.id >= CUSTOM_ID_START), 'missingIds: ids not assigned from the custom range'); }
   { const r = Valid.validateConfig(bad.danglingExclude).config; ok(r.excludes.length === 0 && r.combos.length === 0 && Object.keys(r.affinities).length === 0, 'danglingExclude: dangling or name-based rules survived'); }
 
@@ -1256,7 +1290,7 @@ function runSelfTest(n = 10000) {
       ok(r.errors.length > 0, `${k}: bad overrides not reported`);
       const again = Valid.validateOverrides(r.overrides);
       ok(again.errors.length === 0 && same(again.overrides, r.overrides), `${k}: repaired overrides not clean (${again.errors[0]})`);
-      try { const c = F(r.overrides).config; ok(Valid.validateConfig(c).errors.length === 0, `${k}: config not clean`); for (let i = 0; i < 100; i++) Gen.generate(c, {}, rng); } catch (e) { fail.push(`${k}: building or rolling threw ${e.message}`); }
+      try { const c = F(r.overrides).config; ok(Valid.validateConfig(c).errors.length === 0, `${k}: config not clean`); const rng = rngFor('bad overrides ' + k); for (let i = 0; i < 100; i++) Gen.generate(c, {}, rng); } catch (e) { fail.push(`${k}: building or rolling threw ${e.message}`); }
     }
     { const r = Valid.validateOverrides(badO.badCustom).overrides; ok(r.custom.length === 2 && r.custom[1].weight === 10 && !F(r).config.categories.some(c => c.items.some(i => i.name === 'Lost')), 'badCustom: wrong items kept'); }
     { const r = Valid.validateOverrides(badO.badIds).overrides; ok(same(r.items, { 103: { weight: 10 } }) && same(r.categories, {}), `badIds: kept ${canon(r.items)}`); }
@@ -1306,14 +1340,23 @@ function runSelfTest(n = 10000) {
   {
     const mv = (item, name) => ({ cat: CAT.moves, item, name, text: 'x', target: 'a crimp', targetItem: CRIMP });
     const p = { at: 1, combo: false, picks: { [CAT.holds]: [{ cat: CAT.holds, item: CRIMP, name: 'Crimp', text: 'crimps' }], [CAT.moves]: [mv(303, 'Dyno'), mv(305, 'Pogo')] } };
+    const rng = rngFor('reroll hold');
     for (let i = 0; i < 50; i++) {
       const r = Gen.rerollOne(base, p, CAT.holds, 0, [{ cat: CAT.moves, item: 305 }], rng);
       const hold = r.picks[CAT.holds][0].item, [dyno, pogo] = r.picks[CAT.moves];
-      const foot = Gen.findItem(base, hold).it.foot;   // foot-only holds are never targets, so the move falls back
-      ok(hold !== CRIMP && dyno.targetItem !== CRIMP && (foot || dyno.targetItem === hold), `reroll hold: unlocked move targets ${dyno.targetItem}, not the new hold ${hold}`);
+      const foot = Gen.findItem(base, hold).it.foot;   // never a target: the move falls back to any usable hold, crimp included
+      ok(hold !== CRIMP && (foot || dyno.targetItem === hold), `reroll hold: unlocked move targets ${dyno.targetItem}, not the new hold ${hold}`);
       ok(pogo.targetItem === CRIMP && pogo.target === 'a crimp', 'reroll hold: locked move lost its target');
       ok(p.picks[CAT.moves][0].targetItem === CRIMP, 'reroll hold: input prompt was mutated');
     }
+  }
+
+  // Same seed, same prompts: generate and rerollOne draw only from the rng they are given.
+  {
+    const roll = () => { const rng = rngFor('determinism'), ps = []; let p = null;
+      for (let i = 0; i < 200; i++) { p = Gen.generate(base, { prev: p }, rng); ps.push(p.picks); const r = Gen.rerollOne(base, p, CAT.moves, 0, [], rng); if (r) ps.push(r.picks); }
+      return JSON.stringify(ps); };
+    ok(roll() === roll(), 'determinism: the same seed gave different prompts');
   }
 
   // Display uses current text where the ids still exist, stored text otherwise.
@@ -1328,7 +1371,7 @@ function runSelfTest(n = 10000) {
   ok(fv.history.length === 1 && fv.history[0].picks[CAT.holds].length === 1, 'malformed history not cleaned');
   ok(Valid.validateHistory('nope').history.length === 0, 'non-array history kept');
   out.push('', `validation cases: ${Object.keys(bad).length + 6}`, fail.length ? `FAILED (${fail.length}):\n  ` + [...new Set(fail)].slice(0, 30).join('\n  ') : 'All checks passed.');
-  const text = out.join('\n'); console.log(text); return { text, failures: fail };
+  return { text: out.join('\n'), failures: fail };
 }
 window.runSelfTest = runSelfTest;
 

@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 
 msg="${1:-Update app}"
 node selftest.js > /dev/null || { node selftest.js | sed -n '/FAILED/,$p'; echo "Self-test failed; not deploying."; exit 1; }
+node selftest.js --seeds 20 || { echo "Self-test failed for some seeds; not deploying."; exit 1; }
 if [[ -n "$(git status --porcelain)" ]]; then
   git add -A
   git commit -m "$msg"
