@@ -53,6 +53,18 @@ The script is wrapped in one `{ ... }` block and split into 11 numbered sections
 
 ## Code style
 
+- **Standard:** new and changed code follows the [Google JavaScript Style Guide](https://google.github.io/styleguide/jsguide.html). The existing code already matches it on 2-space indent, single quotes, semicolons, `===` and template literals. It uses `const` by default, `let` only when a variable is reassigned, and never `var`. Names are lowerCamelCase, constants are CONSTANT_CASE, and JSDoc is required. No tool enforces this; follow it when you write code.
+- **Where this project differs from the guide, on purpose:**
+  - **One inline script, no modules.** Sections are IIFE namespaces named in UpperCamelCase (`Gen`, `Valid`, `Store`), with no `import` or `export`, because the app is one HTML file with no build step. `tests.js` follows the same pattern. The only globals are `window.SprayApp` and `window.runSelfTest`.
+  - **Line length:** a soft limit of 140 columns, not 80. Some existing lines are longer. Reflow a line when you change it, not otherwise.
+  - **One statement per line** in new code. A short guard such as `if (!x) return;` may share its line. Existing code often packs several short statements onto one line; split them when you touch that code.
+  - **Trailing commas** in multi-line literals are optional.
+  - **Browser baseline:** browsers from 2022 or later (Safari 15.4, Chrome 98), with no transpiling. `structuredClone`, `Object.hasOwn`, `??` and `?.` are fine to use.
+- **Project rules on top of the guide:**
+  - No dependencies and no build step.
+  - Deep-copy shared data with `structuredClone` before editing it, with a comment saying what the copy protects. Never mutate `state` outside `setState`, and never mutate the defaults.
+  - User-facing text is plain English in sentence case, with typographic apostrophes (’).
+  - Bad data never throws. Repair it and report it (see the storage invariants).
 - **Document every major function with JSDoc.** Every function a section exports, every function longer than a few lines, and every self-test gets a `/** */` comment. Write a one-line summary first. Add `@param`/`@returns` where the type or meaning isn't obvious. State side effects: whether it mutates an argument, reads or writes storage or the DOM, or draws from `rng`. Note rules that aren't obvious from the code. Explain why; don't restate the code. Shared shapes are `@typedef`s at the top of CONFIG (`Config`, `Category`, `Item`, `Pick`, `Prompt`, `Overrides`, `Rng`); refer to them instead of re-describing a shape. Small one-line helpers nested inside a documented function don't need their own comment.
 - **Keep functions short and cohesive.** A function does one thing. When one grows past about 25 lines, or has distinct phases, split it into named helpers by meaning, not by line count. `generate`, for example, is `collectLocked`, then `pickCount` and `fillCategory` per category, then `resolveTargets`. Helpers stay private inside their section's IIFE unless another section needs them, and the section boundaries above still apply. Pure code stays pure. State shared by the steps of one operation goes in one explicit context object (like Gen's `RollContext`), not in module-level variables. Don't meet the limit by packing several statements onto one line. Event handlers are small named functions in an action table (`clickActions`, `changeActions`), not long `switch` or `if` chains.
 - **Self-tests follow the same rules.** Each test is a named entry in `SELF_TESTS` that checks one behaviour. Test data and repeated setup go in documented fixture functions next to it.
