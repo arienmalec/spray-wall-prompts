@@ -295,8 +295,13 @@ const DEFAULT_CONFIG = {
       { id: 608, name: 'Footless sequence', weight: 1, say: 'two or more footless moves in a row' } ] }
   ],
   complexity: {
-    maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1, rareChance: 0.1, coherenceBoost: 2,
-    optionalCategoryChance: { [CAT.qualities]: 0.6, [CAT.scale]: 0.35, [CAT.line]: 0.3, [CAT.twist]: 0.12 }
+    maxAttributes: 4,
+    extraPickChance: 0.25,
+    comboChance: 0.1,
+    rareChance: 0.1,
+    coherenceBoost: 2,
+    optionalCategoryChance:
+      { [CAT.qualities]: 0.6, [CAT.scale]: 0.35, [CAT.line]: 0.3, [CAT.twist]: 0.12 }
   },
   // Pairs of item ids that never appear together.
   excludes: [
