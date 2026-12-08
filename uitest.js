@@ -213,14 +213,17 @@ const BODY = PAGE.slice(PAGE.indexOf('<body>') + '<body>'.length, PAGE.indexOf('
 const SCRIPT = PAGE.match(/<script>\n([\s\S]*)<\/script>/)[1];
 const RESET_CONFIRM_MS = 4000;   // must match Events' RESET_CONFIRM_MS: the reset tests fire timers of this length
 
+// mulberry32's published constants, as in index.html's Rand (which this can't reuse: Math.random must be
+// seeded before the app's script runs). See Rand for what each one does.
+const MULBERRY = Object.freeze({ weylIncrement: 0x6D2B79F5, shift1: 15, shift2: 7, shift3: 14, secondMultiplierBits: 61, twoPow32: 2 ** 32 });
 /** mulberry32, so the app's Math.random rolls are the same on every run. */
 function seededRandom(seed) {
   let s = seed;
   return () => {
-    s = s + 0x6D2B79F5 | 0;
-    let t = Math.imul(s ^ s >>> 15, 1 | s);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    s = s + MULBERRY.weylIncrement | 0;
+    let t = Math.imul(s ^ s >>> MULBERRY.shift1, 1 | s);
+    t = t + Math.imul(t ^ t >>> MULBERRY.shift2, MULBERRY.secondMultiplierBits | t) ^ t;
+    return ((t ^ t >>> MULBERRY.shift3) >>> 0) / MULBERRY.twoPow32;
   };
 }
 

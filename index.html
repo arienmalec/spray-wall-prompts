@@ -184,7 +184,7 @@ output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weigh
  * @typedef {object} Category
  * @property {number} id
  * @property {string} label
- * @property {'holds'|'qualities'|'moves'|'scale'|'line'|'twist'|'extra'} role  drives sentence structure
+ * @property {string} role   one of ROLE's values; drives sentence structure and Gen's special handling
  * @property {number} min    required picks; 0 makes the category optional
  * @property {number} max
  * @property {boolean} enabled
@@ -221,10 +221,16 @@ const CUSTOM_ID_START = 10000;
 const RETIRED_IDS = Object.freeze({ categories: [], items: [] });
 // Category ids. The keys are also the string ids that schema v0/v1 used, which migration relies on.
 const CAT = Object.freeze({ holds: 1, qualities: 2, moves: 3, scale: 4, line: 5, twist: 6 });
+// Category roles. Behaviour hangs on the role, not the id: compare roles through ROLE, never a string
+// literal. The values are also CSS class suffixes (.k-holds, ...) and appear in configs saved before
+// schema v3, so never change one.
+const ROLE = Object.freeze({
+  holds: 'holds', qualities: 'qualities', moves: 'moves', scale: 'scale', line: 'line', twist: 'twist', extra: 'extra'
+});
 const DEFAULT_CONFIG = {
   spice: 'medium',
   categories: [
-    { id: CAT.holds, label: 'Hold types', role: 'holds', min: 1, max: 2, items: [
+    { id: CAT.holds, label: 'Hold types', role: ROLE.holds, min: 1, max: 2, items: [
       { id: 101, name: 'Crimp', weight: 8 },
       { id: 102, name: 'Sloper', weight: 5 },
       { id: 103, name: 'Pinch', weight: 4, many: 'pinches' },
@@ -236,7 +242,7 @@ const DEFAULT_CONFIG = {
       { id: 109, name: 'Jug', weight: 2 },
       { id: 110, name: 'Volume', weight: 1, many: 'volumes' },
       { id: 111, name: 'Micro feet', weight: 2, foot: true, one: 'a jib', many: 'micro feet' } ] },
-    { id: CAT.qualities, label: 'Movement quality', role: 'qualities', min: 0, max: 2, items: [
+    { id: CAT.qualities, label: 'Movement quality', role: ROLE.qualities, min: 0, max: 2, items: [
       { id: 201, name: 'Tension', weight: 6, say: 'body tension' },
       { id: 202, name: 'Compression', weight: 5, say: 'compression' },
       { id: 203, name: 'Lock-off', weight: 4, say: 'lock-offs' },
@@ -247,7 +253,7 @@ const DEFAULT_CONFIG = {
       { id: 208, name: 'Body positioning', weight: 4, say: 'body positioning' },
       { id: 209, name: 'Core control', weight: 3, say: 'stopping the swing' },
       { id: 210, name: 'Power endurance', weight: 2, say: 'power endurance over 10+ moves' } ] },
-    { id: CAT.moves, label: 'Key moves', role: 'moves', min: 1, max: 2, items: [
+    { id: CAT.moves, label: 'Key moves', role: ROLE.moves, min: 1, max: 2, items: [
       { id: 301, name: 'Deadpoint, vertical', weight: 6, kind: 'dynamic', hold: true, say: 'a big vertical deadpoint' },
       { id: 302, name: 'Deadpoint, lateral', weight: 5, kind: 'dynamic', hold: true, say: 'a lateral deadpoint' },
       { id: 303, name: 'Dyno', weight: 3, kind: 'dynamic', hold: true, say: 'a dyno' },
@@ -275,16 +281,16 @@ const DEFAULT_CONFIG = {
       { id: 325, name: 'Smear', weight: 2, kind: 'footwork', say: 'a committing smear' },
       { id: 326, name: 'Knee bar', weight: 1, kind: 'footwork', rare: true, say: 'a knee bar' },
       { id: 327, name: 'Heel-toe cam', weight: 1, kind: 'footwork', rare: true, say: 'a heel-toe cam' } ] },
-    { id: CAT.scale, label: 'Scale', role: 'scale', min: 0, max: 1, items: [
+    { id: CAT.scale, label: 'Scale', role: ROLE.scale, min: 0, max: 1, items: [
       { id: 401, name: 'Big moves', weight: 3, say: 'Make the moves big and spanning.' },
       { id: 402, name: 'Compact', weight: 3, say: 'Keep it compact and scrunched.' },
       { id: 403, name: 'One big crux', weight: 3, say: 'Center around a single large crux.' } ] },
-    { id: CAT.line, label: 'Line shape', role: 'line', min: 0, max: 1, items: [
+    { id: CAT.line, label: 'Line shape', role: ROLE.line, min: 0, max: 1, items: [
       { id: 501, name: 'Straight up', weight: 3, say: 'straight-up' },
       { id: 502, name: 'Diagonal', weight: 3, say: 'diagonal' },
       { id: 503, name: 'Traverse', weight: 2, say: 'traversing' },
       { id: 504, name: 'Zig-zag', weight: 2, say: 'zig-zag' } ] },
-    { id: CAT.twist, label: 'Twist', role: 'twist', min: 0, max: 1, free: true, items: [
+    { id: CAT.twist, label: 'Twist', role: ROLE.twist, min: 0, max: 1, free: true, items: [
       { id: 601, name: 'Feet follow hands', weight: 2, say: 'feet follow hands' },
       { id: 602, name: 'Max 5 moves', weight: 2, say: 'no more than 5 hand moves' },
       { id: 603, name: 'No matching', weight: 2, say: 'no matching' },
@@ -342,7 +348,7 @@ const SPICE_PRESETS = {
   medium: { maxAttributes: 4, extraPickChance: 0.25, comboChance: 0.1,  rareChance: 0.1,  optionalCategoryChance: { [CAT.qualities]: 0.6, [CAT.scale]: 0.35, [CAT.line]: 0.3,  [CAT.twist]: 0.12 } },
   spicy:  { maxAttributes: 6, extraPickChance: 0.45, comboChance: 0.3,  rareChance: 0.25, optionalCategoryChance: { [CAT.qualities]: 0.8, [CAT.scale]: 0.6,  [CAT.line]: 0.5,  [CAT.twist]: 0.3 } }
 };
-const ROLES = ['holds', 'qualities', 'moves', 'scale', 'line', 'twist', 'extra'];
+const ROLES = Object.values(ROLE);   // every valid role, for validation
 const KINDS = ['static', 'dynamic', 'footwork'];
 // Size caps. Valid truncates anything longer, so damaged or hostile saved data can't grow without bound.
 const LIMITS = {
@@ -372,17 +378,21 @@ const DEFAULT_COMBO_WEIGHT = 1;        // combos saved without a valid weight
 const Rand = (() => {
   // mulberry32 (Tommy Ettinger): a small 32-bit PRNG, good enough for reproducible tests, not for security.
   // Each call advances the state by a fixed odd increment (a Weyl sequence) and scrambles it with
-  // xorshift-multiply rounds. The shift amounts (15, 7, 14) and the multiplier tweak (61) are the
-  // algorithm's published constants; changing any of them changes every seeded sequence the self-test sees.
+  // xorshift-multiply rounds. These are the algorithm's published constants: changing any of them changes
+  // every seeded sequence the self-test sees.
   const WEYL_INCREMENT = 0x6D2B79F5;
+  const SCRAMBLE_SHIFT_1 = 15;      // first xorshift, before the first multiply
+  const SCRAMBLE_SHIFT_2 = 7;       // second xorshift, before the second multiply
+  const SCRAMBLE_SHIFT_3 = 14;      // final xorshift, on the output
+  const SECOND_MULTIPLIER_BITS = 61;  // OR-ed into the second multiplier, as `1` is into the first, to keep it odd
   const TWO_POW_32 = 2 ** 32;   // maps a uint32 into [0, 1)
   /** @returns {Rng} a generator whose sequence depends only on `seed` */
   const seeded = seed => () => {
     seed |= 0;
     seed = seed + WEYL_INCREMENT | 0;
-    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / TWO_POW_32;
+    let t = Math.imul(seed ^ seed >>> SCRAMBLE_SHIFT_1, 1 | seed);
+    t = t + Math.imul(t ^ t >>> SCRAMBLE_SHIFT_2, SECOND_MULTIPLIER_BITS | t) ^ t;
+    return ((t ^ t >>> SCRAMBLE_SHIFT_3) >>> 0) / TWO_POW_32;
   };
   /** A whole number from min to max inclusive. Draws once. */
   const randInt = (min, max, rng = Math.random) => min + Math.floor(rng() * (max - min + 1));
@@ -420,7 +430,7 @@ const Gen = (() => {
   /** Plural phrasing of a hold, as a pick: "crimps", or the item's `many`. */
   const holdMany = it => it.many || lower(it.name) + 's';
   /** The text an item contributes to the sentence, which depends on its category's role. */
-  const textFor = (cat, it) => cat.role === 'holds' ? holdMany(it) : (it.say || lower(it.name));
+  const textFor = (cat, it) => cat.role === ROLE.holds ? holdMany(it) : (it.say || lower(it.name));
   /** Whether an item can be rolled at all: enabled, with weight above 0. */
   const usable = it => it.enabled && it.weight > 0;
   /**
@@ -480,11 +490,11 @@ const Gen = (() => {
    * @param {Rng} rng
    */
   function resolveTargets(config, picks, rng) {
-    const holdCat = config.categories.find(c => c.role === 'holds' && c.enabled);
+    const holdCat = config.categories.find(c => c.role === ROLE.holds && c.enabled);
     const holdItems = holdCat ? holdCat.items.filter(x => usable(x) && !x.foot) : [];
     const rolled = (picks[holdCat?.id] || []).map(p => holdItems.find(x => x.id === p.item)).filter(Boolean);
     for (const c of config.categories) {
-      if (c.role !== 'moves') continue;
+      if (c.role !== ROLE.moves) continue;
       for (const p of picks[c.id] || []) {
         const it = c.items.find(x => x.id === p.item);
         if (!it || !it.hold) { delete p.target; delete p.targetItem; continue; }
@@ -622,13 +632,13 @@ const Gen = (() => {
     const picks = {};
     cats.forEach((c, ci) => {
       const locked = lockedBy[c.id] || [];
-      const wantsCombo = ctx.combo && c.role === 'moves' && c.max >= 2;
+      const wantsCombo = ctx.combo && c.role === ROLE.moves && c.max >= 2;
       const count = pickCount(ctx, c, locked, wantsCombo, cats.slice(ci + 1), lockedBy);
       const out = fillCategory(ctx, c, count, locked, wantsCombo);
       if (wantsCombo && out.length < 2) ctx.combo = false;
       if (out.length) { picks[c.id] = out; if (!c.free) ctx.total += out.length; }
     });
-    if (!cats.some(c => c.role === 'moves' && (picks[c.id] || []).length >= 2)) ctx.combo = false;
+    if (!cats.some(c => c.role === ROLE.moves && (picks[c.id] || []).length >= 2)) ctx.combo = false;
     resolveTargets(config, picks, rng);
     return { picks, combo: ctx.combo, at: Date.now() };
   }
@@ -663,7 +673,7 @@ const Gen = (() => {
     if (!it) return null;
     const next = structuredClone(prompt);   // copy, so the caller's prompt (and history) isn't mutated
     next.picks[catId][idx] = makePick(c, it);
-    if (c.role === 'holds') clearTargetsOn(next.picks, cur.item, locks);
+    if (c.role === ROLE.holds) clearTargetsOn(next.picks, cur.item, locks);
     resolveTargets(config, next.picks, rng);
     return next;
   }
@@ -688,10 +698,13 @@ const Fmt = (() => {
     const gone = Object.keys(prompt.picks).map(Number).filter(id => !config.categories.some(c => c.id === id) && prompt.picks[id].length).map(id => [id, null]);
     return [...known, ...gone].map(([id, c]) => [id, c, prompt.picks[id].map(p => Gen.livePick(config, p))]);
   }
-  /** Live picks grouped by their category's role; picks from removed categories count as 'extra'. */
+  /** Live picks grouped by their category's role; picks from removed categories count as ROLE.extra. */
   function byRole(config, prompt) {
     const r = {};
-    for (const [, c, ps] of groups(config, prompt)) { const k = c ? c.role : 'extra'; (r[k] = r[k] || []).push(...ps); }
+    for (const [, c, ps] of groups(config, prompt)) {
+      const k = c ? c.role : ROLE.extra;
+      (r[k] = r[k] || []).push(...ps);
+    }
     return r;
   }
   /**
@@ -702,22 +715,40 @@ const Fmt = (() => {
    * @returns {{seg: {t: string, k?: string}[], extra: {t: string, k: string}[]}}
    */
   function toSentence(config, prompt) {
-    const r = byRole(config, prompt), seg = [], add = (t, k) => seg.push(k ? { t, k } : { t });
+    const r = byRole(config, prompt);
+    const { [ROLE.line]: lines, [ROLE.holds]: holds, [ROLE.qualities]: qualities, [ROLE.moves]: moves } = r;
+    const { [ROLE.scale]: scale, [ROLE.twist]: twist, [ROLE.extra]: others } = r;
+    const seg = [];
+    const add = (t, k) => seg.push(k ? { t, k } : { t });
     const list = (ps, k, f = p => p.text, sep) => ps.forEach((p, i) => {
       if (i) add(sep ? sep : (i === ps.length - 1 ? ' and ' : ', '));
       add(f(p), k);
     });
-    const line = r.line?.[0];
-    if (line) { add('Set ' + (/^[aeiou]/i.test(line.text) ? 'an ' : 'a ')); add(line.text, 'line'); add(' climb'); }
-    else add('Set a climb');
-    if (r.holds) { add(' on '); list(r.holds, 'holds'); }
-    if (r.qualities) { add(' that tests '); list(r.qualities, 'qualities'); }
-    if (r.moves) { add(r.qualities ? ', with ' : ' with '); list(r.moves, 'moves', moveText, prompt.combo && r.moves.length === 2 ? ', then ' : null); }
+    const line = lines?.[0];
+    if (line) {
+      add('Set ' + (/^[aeiou]/i.test(line.text) ? 'an ' : 'a '));
+      add(line.text, ROLE.line);
+      add(' climb');
+    } else {
+      add('Set a climb');
+    }
+    if (holds) {
+      add(' on ');
+      list(holds, ROLE.holds);
+    }
+    if (qualities) {
+      add(' that tests ');
+      list(qualities, ROLE.qualities);
+    }
+    if (moves) {
+      add(qualities ? ', with ' : ' with ');
+      list(moves, ROLE.moves, moveText, prompt.combo && moves.length === 2 ? ', then ' : null);
+    }
     add('.');
     const extra = [];
-    if (r.scale) extra.push({ k: 'scale', t: r.scale.map(p => p.text).join(' ') });
-    if (r.twist) extra.push({ k: 'twist', t: 'Twist: ' + join(r.twist.map(p => p.text)) + '.' });
-    if (r.extra) extra.push({ k: 'extra', t: 'Also: ' + join(r.extra.map(p => p.text)) + '.' });
+    if (scale) extra.push({ k: ROLE.scale, t: scale.map(p => p.text).join(' ') });
+    if (twist) extra.push({ k: ROLE.twist, t: 'Twist: ' + join(twist.map(p => p.text)) + '.' });
+    if (others) extra.push({ k: ROLE.extra, t: 'Also: ' + join(others.map(p => p.text)) + '.' });
     return { seg, extra: extra.map(e => ({ ...e, t: cap(e.t) })) };
   }
   /** The sentence as plain text, as used in history. */
@@ -730,7 +761,7 @@ const Fmt = (() => {
   function toChips(config, prompt, locks = []) {
     const out = [];
     for (const [id, c, ps] of groups(config, prompt)) {
-      ps.forEach((p, i) => out.push({ cat: id, idx: i, role: c ? c.role : 'extra', catLabel: c ? c.label : 'Removed category',
+      ps.forEach((p, i) => out.push({ cat: id, idx: i, role: c ? c.role : ROLE.extra, catLabel: c ? c.label : 'Removed category',
         label: p.target ? `${p.name} → ${p.target.replace(/^an? /, '')}` : p.name,
         locked: p.item !== undefined && locks.some(l => l.cat === id && l.item === p.item) }));
     }
@@ -817,7 +848,7 @@ const Valid = (() => {
     if (!id || seenIds.has(id)) { errs.push(`Category ${i + 1}: dropped, missing or duplicate id`); return null; }
     seenIds.add(id);
     const label = cleanString(raw.label, LIMITS.name) || `Category ${id}`;
-    const role = ROLES.includes(raw.role) ? raw.role : (errs.push(`${label}: unknown role, used extra`), 'extra');
+    const role = ROLES.includes(raw.role) ? raw.role : (errs.push(`${label}: unknown role, used extra`), ROLE.extra);
     const items = validateItems(raw.items, label, errs, seenItems);
     const { min, max } = validatePickRange(raw, label, items.length, errs);
     return { id, label, role, min, max, enabled: bool(raw.enabled, true, errs, `${label} enabled`), free: bool(raw.free, false, errs, `${label} free`), items };
@@ -902,7 +933,7 @@ const Valid = (() => {
    */
   function validateRules(raw, categories, errs) {
     const ids = new Set(categories.flatMap(c => c.items.map(it => it.id)));
-    const moveIds = new Set(categories.filter(c => c.role === 'moves').flatMap(c => c.items.map(it => it.id)));
+    const moveIds = new Set(categories.filter(c => c.role === ROLE.moves).flatMap(c => c.items.map(it => it.id)));
     const pair = (a, b) => ids.has(intId(a)) && ids.has(intId(b)) && a !== b;
     const ex = Array.isArray(raw.excludes) ? raw.excludes.slice(0, LIMITS.excludes) : [];
     const excludes = ex.filter(e => Array.isArray(e) && e.length === 2 && pair(e[0], e[1])).map(e => [e[0], e[1]]);
@@ -1487,7 +1518,7 @@ const Render = (() => {
   /** The padlock icon shown on locked chips. Its markup is a constant, so innerHTML is safe here. */
   const lockSvg = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-label', 'locked'); s.innerHTML = '<rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/>'; return s; };
   /** Roles whose chip colour is light enough to need dark text. */
-  const darkText = role => role === 'moves' || role === 'scale';
+  const darkText = role => role === ROLE.moves || role === ROLE.scale;
 
   /**
    * The main screen: the current prompt as a coloured sentence plus chips, or a hint when there's nothing to
