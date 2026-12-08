@@ -1,1 +1,6 @@
 .DS_Store
+# Local and secret files: never committed (deploy.sh also stages only named project files).
+.claude/settings*.json
+*.local.json
+.env*
+_lint/

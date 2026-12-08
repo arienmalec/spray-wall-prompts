@@ -198,6 +198,8 @@ output{width:2.6em;text-align:right;font-variant-numeric:tabular-nums;font-weigh
  * @property {[number, number][]} excludes  pairs of item ids never rolled together
  * @property {Object<number, number[]>} affinities  item id -> ids whose weight it boosts
  * @property {{a: number, b: number, weight: number}[]} combos  curated "A, then B" move pairs
+ * @property {number} nextCustomId  the lowest id a new custom item may take: kept after the item is deleted,
+ *   so an id is never handed out twice (see Valid.nextItemId)
  * @typedef {object} Pick  one rolled item. Ids are what matter; name, text and target are a snapshot so the
  *   pick still renders if the item is later removed (Gen.livePick refreshes them).
  * @property {number} cat
@@ -524,16 +526,18 @@ const Gen = (() => {
    * How many picks category `c` gets on this roll. A required category takes `min`; an optional one appears
    * with its optionalCategoryChance (always, if it has a lock). Each further pick happens with
    * extraPickChance, up to `max`. A combo needs at least 2 moves. The total is capped by maxAttributes,
-   * holding back room for the required categories still to come (`later`). Never fewer than the locks.
+   * holding back room for the categories still to come (`later`): each needs its `min` if required, and at
+   * least as many picks as it has locks. Never fewer than this category's own locks.
    * Draws from rng: the optional chance (unless locked), then one draw per extra-pick attempt.
    * @param {RollContext} ctx
    * @param {Category} c
    * @param {Pick[]} locked   this category's locked picks
    * @param {boolean} wantsCombo
    * @param {Category[]} later  enabled categories after this one
+   * @param {Object<number, Pick[]>} lockedBy  every category's locked picks, from collectLocked
    * @returns {number}
    */
-  function pickCount(ctx, c, locked, wantsCombo, later) {
+  function pickCount(ctx, c, locked, wantsCombo, later, lockedBy) {
     const cx = ctx.config.complexity, rng = ctx.rng;
     let count;
     if (c.min > 0) count = c.min;
@@ -541,7 +545,8 @@ const Gen = (() => {
     if (count > 0) while (count < c.max && rng() < cx.extraPickChance) count++;
     if (wantsCombo) count = Math.max(count, 2);
     if (!c.free) {
-      const reserved = later.filter(x => isRequired(x) && !x.free).reduce((s, x) => s + x.min, 0);
+      const needs = x => Math.max(isRequired(x) ? x.min : 0, (lockedBy[x.id] || []).length);
+      const reserved = later.filter(x => !x.free).reduce((s, x) => s + needs(x), 0);
       const room = Math.max(c.min, cx.maxAttributes - ctx.total - reserved);
       count = Math.min(count, room);
     }
@@ -602,7 +607,7 @@ const Gen = (() => {
     cats.forEach((c, ci) => {
       const locked = lockedBy[c.id] || [];
       const wantsCombo = ctx.combo && c.role === 'moves' && c.max >= 2;
-      const count = pickCount(ctx, c, locked, wantsCombo, cats.slice(ci + 1));
+      const count = pickCount(ctx, c, locked, wantsCombo, cats.slice(ci + 1), lockedBy);
       const out = fillCategory(ctx, c, count, locked, wantsCombo);
       if (wantsCombo && out.length < 2) ctx.combo = false;
       if (out.length) { picks[c.id] = out; if (!c.free) ctx.total += out.length; }
@@ -737,8 +742,21 @@ const Valid = (() => {
   const MAX_ID = 999999999;   // nine digits: keyId's pattern below must accept exactly 1..MAX_ID
   const intId = v => Number.isInteger(v) && v > 0 && v <= MAX_ID ? v : 0;     // ids in values
   const keyId = k => /^[1-9]\d{0,8}$/.test(k) ? Number(k) : 0;                 // ids as object keys
-  /** The id a new custom item gets: one above the highest id in use, and never below CUSTOM_ID_START. */
-  const nextItemId = config => Math.max(CUSTOM_ID_START - 1, ...config.categories.flatMap(c => c.items.map(it => it.id || 0))) + 1;
+  /** The highest item id in `categories`, or 0. */
+  const highestItemId = categories => Math.max(0, ...categories.flatMap(c => c.items.map(it => it.id || 0)));
+  /**
+   * The id a new custom item gets. It is at least config.nextCustomId, which stays raised after a custom item is
+   * deleted, so ids are never reused. It is also above every id in use and every id `history` still names:
+   * settings saved before nextCustomId existed may already have freed the id of a deleted item.
+   * Nothing needs to record the id taken: validateConfig raises nextCustomId above every id in use.
+   * @param {Config} config
+   * @param {Prompt[]} [history]
+   * @returns {number}
+   */
+  function nextItemId(config, history = []) {
+    const inHistory = history.flatMap(h => Object.values(h.picks).flat().map(p => p.item || 0));
+    return Math.max(config.nextCustomId ?? CUSTOM_ID_START, highestItemId(config.categories) + 1, Math.max(0, ...inHistory) + 1);
+  }
   /** A boolean field: missing takes `def`; the wrong type takes `def` and is reported. */
   const bool = (v, def, errs, where) => { if (v === undefined) return def; if (typeof v === 'boolean') return v; errs.push(`${where}: not true/false, used ${def}`); return def; };
   /** A number field: missing takes `def`; not a number takes `def`; out of range or off-step is clamped. All but missing are reported. */
@@ -822,18 +840,19 @@ const Valid = (() => {
   }
 
   /**
-   * Validate the categories, then give each item that has no id the next free one from CUSTOM_ID_START.
+   * Validate the categories, then give each item that has no id the next free one, from `firstFree` up.
    * Ids are assigned only once every valid id is known, so a new id can't collide with a later one.
    * @param {*} raw  the stored `categories` value
    * @param {string[]} errs  repairs are appended here
+   * @param {number} firstFree  the lowest id a new item may take (CUSTOM_ID_START or above)
    * @returns {Category[]}
    */
-  function validateCategories(raw, errs) {
+  function validateCategories(raw, errs, firstFree) {
     let cats = Array.isArray(raw) ? raw : [];
     if (cats.length > LIMITS.cats) { errs.push(`Kept the first ${LIMITS.cats} categories`); cats = cats.slice(0, LIMITS.cats); }
     const seenIds = new Set(), seenItems = new Set();
     const categories = cats.map((c, i) => validateCategory(c, i, errs, seenIds, seenItems)).filter(Boolean);
-    let next = Math.max(CUSTOM_ID_START - 1, ...seenItems) + 1;
+    let next = Math.max(firstFree - 1, ...seenItems) + 1;
     for (const c of categories) for (const it of c.items) if (!it.id) { it.id = next++; errs.push(`${c.label} › ${it.name}: had no id, gave it ${it.id}`); }
     return categories;
   }
@@ -891,7 +910,8 @@ const Valid = (() => {
   /**
    * Warnings about a valid config that will behave surprisingly. Weight 0 means "never": a category with
    * nothing pickable is skipped, not repaired, so say so. Rare items don't count for required categories (most
-   * rolls can't use them) but do for optional ones.
+   * rolls can't use them) but do for optional ones. Required picks win over maxAttributes, so say when they
+   * add up to more than it.
    * @returns {string[]}
    */
   function configWarnings(categories, complexity) {
@@ -904,6 +924,9 @@ const Valid = (() => {
       else if (c.min === 0 && chance > 0 && !c.items.some(it => it.enabled && it.weight > 0))
         warnings.push(`${c.label} is set to appear ${Math.round(chance * 100)}% of the time but has no enabled item with weight above 0, so it never will.`);
     }
+    const required = categories.filter(c => c.enabled && !c.free).reduce((s, c) => s + c.min, 0);
+    if (required > complexity.maxAttributes)
+      warnings.push(`The categories need ${required} picks between them, more than the ${complexity.maxAttributes} max attributes, so every prompt will have ${required}.`);
     return warnings;
   }
 
@@ -917,12 +940,27 @@ const Valid = (() => {
   function validateConfig(raw) {
     const errs = [];
     if (!isPlainObject(raw)) return { config: validateConfig(DEFAULT_CONFIG).config, errors: ['Settings were unreadable, defaults restored'], warnings: [] };
-    const categories = validateCategories(raw.categories, errs);
+    const storedNext = customIdFloor(raw.nextCustomId, errs);
+    const categories = validateCategories(raw.categories, errs, storedNext);
     if (!categories.length) { errs.push('No usable categories, defaults restored'); return { config: validateConfig(DEFAULT_CONFIG).config, errors: errs, warnings: [] }; }
     const complexity = validateComplexity(raw.complexity, categories, errs);
     const spice = SPICES.includes(raw.spice) ? raw.spice : (raw.spice !== undefined && errs.push('Unknown spice, used custom'), 'custom');
     const { excludes, affinities, combos } = validateRules(raw, categories, errs);
-    return { config: { spice, categories, complexity, excludes, affinities, combos }, errors: errs, warnings: configWarnings(categories, complexity) };
+    const nextCustomId = Math.max(storedNext, highestItemId(categories) + 1);
+    const config = { spice, categories, complexity, excludes, affinities, combos, nextCustomId };
+    return { config, errors: errs, warnings: configWarnings(categories, complexity) };
+  }
+
+  /**
+   * A stored nextCustomId: missing takes CUSTOM_ID_START; anything but a whole number from CUSTOM_ID_START
+   * to MAX_ID takes it too and is reported. validateConfig then raises it above every id in use.
+   * @returns {number}
+   */
+  function customIdFloor(v, errs) {
+    if (v === undefined) return CUSTOM_ID_START;
+    if (Number.isInteger(v) && v >= CUSTOM_ID_START && v <= MAX_ID) return v;
+    errs.push(`Next item id: ${String(v).slice(0, LIMITS.snippet)} is not usable, recomputed`);
+    return CUSTOM_ID_START;
   }
 
   /**
@@ -931,6 +969,7 @@ const Valid = (() => {
    * Store.fromOverrides to ignore.
    * @returns {Overrides}
    */
+  // An optional nextCustomId is added only when it is above CUSTOM_ID_START.
   const emptyOverrides = () => ({ spice: DEFAULT_CONFIG.spice, complexity: {}, categories: {}, items: {}, custom: [], excludes: [], affinities: {}, combos: [] });
   // The odds a user can override, with their ranges.
   const ODDS = [['maxAttributes', RANGES.maxAttributes], ['extraPickChance', RANGES.chance], ['comboChance', RANGES.chance], ['rareChance', RANGES.chance], ['coherenceBoost', RANGES.coherenceBoost]];
@@ -1026,6 +1065,11 @@ const Valid = (() => {
     overrideSettings(raw, o, r);
     overrideCustomItems(raw, o, r);
     overrideRules(raw, o, r);
+    if (raw.nextCustomId !== undefined) {
+      const floorErrs = [], v = customIdFloor(raw.nextCustomId, floorErrs);
+      if (floorErrs.length) errs.push(...floorErrs);
+      else if (v !== CUSTOM_ID_START) o.nextCustomId = v;
+    }
     return { overrides: o, errors: errs };
   }
 
@@ -1064,19 +1108,26 @@ const Valid = (() => {
         if (ps.length) picks[cat] = ps;
       }
       if (bad) errs.push('Repaired a history entry');
-      if (Object.keys(picks).length) history.push({ picks, combo: e.combo === true, at: e.at });
+      if (Object.keys(picks).length) history.push({ picks, combo: bool(e.combo, false, errs, 'A history entry’s combo'), at: e.at });
     }
     return { history, errors: errs };
   }
   /**
-   * Locks that still make sense: the item exists in that category and, when `current` is given, is in it.
+   * Locks that still make sense: each names an item that exists in that category and is in `current`, once.
+   * A lock only means "keep this pick of the prompt on screen", so with no prompt there are no locks. Since
+   * every lock is a pick of one rolled prompt, they can't break excludes or a category's max between them.
    * @param {Prompt} [current]  the prompt on screen
    * @returns {{cat: number, item: number}[]}
    */
   function validateLocks(raw, config, current) {
-    if (!Array.isArray(raw)) return [];
-    return raw.slice(0, LIMITS.locks).filter(l => isPlainObject(l) && config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item))
-      && (!current || (current.picks[l.cat] || []).some(p => p.item === l.item))).map(l => ({ cat: l.cat, item: l.item }));
+    if (!Array.isArray(raw) || !current) return [];
+    const exists = l => config.categories.some(c => c.id === l.cat && c.items.some(it => it.id === l.item));
+    const onScreen = l => (current.picks[l.cat] || []).some(p => p.item === l.item);
+    const seen = new Set();
+    const firstTime = l => !seen.has(l.item) && seen.add(l.item);
+    return raw.slice(0, LIMITS.locks)
+      .filter(l => isPlainObject(l) && exists(l) && onScreen(l) && firstTime(l))
+      .map(l => ({ cat: l.cat, item: l.item }));
   }
   return { validateConfig, validateOverrides, emptyOverrides, validateHistory, validateLocks, clampNumber, clampTo, cleanString, isPlainObject, nextItemId };
 })();
@@ -1249,6 +1300,7 @@ const Store = (() => {
     oddsOverrides(cfg, expectedOdds(d, cfg.spice, presets), o);
     settingOverrides(cfg, d, o);
     customRuleOverrides(cfg, o);
+    if (cfg.nextCustomId > CUSTOM_ID_START) o.nextCustomId = cfg.nextCustomId;
     return o;
   }
   /**
@@ -1264,6 +1316,7 @@ const Store = (() => {
     // Copy: the overrides are applied in place, and `d` must not change.
     const cfg = structuredClone(d), { optionalCategoryChance: oc, ...odds } = o.complexity;
     cfg.spice = o.spice;
+    if (o.nextCustomId) cfg.nextCustomId = o.nextCustomId;
     cfg.complexity = Object.assign(expectedOdds(d, o.spice, presets), odds);
     Object.assign(cfg.complexity.optionalCategoryChance, oc);
     const ids = new Set();
@@ -1658,15 +1711,27 @@ const Events = (() => {
     if (!name) return showErr('add-' + cat, 'Type a name first');
     if (d.categories.some(x => x.items.some(it => it.name.toLowerCase() === name.toLowerCase()))) return showErr('add-' + cat, 'That name is already used');
     if (c.items.length >= LIMITS.items) return showErr('add-' + cat, `A category holds at most ${LIMITS.items} items`);
-    c.items.push({ id: Valid.nextItemId(d), name, weight: DEFAULT_ITEM_WEIGHT, enabled: true, custom: true });
+    c.items.push({ id: Valid.nextItemId(d, state.history), name, weight: DEFAULT_ITEM_WEIGHT, enabled: true, custom: true });
     setState({ config: d });
   }
   const RESET_CONFIRM_MS = 4000;   // how long Reset stays armed for its confirming second tap
-  let resetArmed = false;
+  let resetTimer = null;   // set while Reset is armed; cleared on the confirming tap or when the window ends
+  /** Put the Reset button back to unarmed. */
+  function disarmReset(button) {
+    clearTimeout(resetTimer);
+    resetTimer = null;
+    button.textContent = 'Reset to defaults';
+  }
   /** Reset to defaults, after a second tap within RESET_CONFIRM_MS. Keeps history. */
   function onReset(e) {
-    if (!resetArmed) { resetArmed = true; e.target.textContent = 'Tap again to reset everything'; setTimeout(() => { resetArmed = false; e.target.textContent = 'Reset to defaults'; }, RESET_CONFIRM_MS); return; }
-    resetArmed = false; e.target.textContent = 'Reset to defaults'; Store.reset();
+    const button = e.target;
+    if (resetTimer === null) {
+      button.textContent = 'Tap again to reset everything';
+      resetTimer = setTimeout(() => disarmReset(button), RESET_CONFIRM_MS);
+      return;
+    }
+    disarmReset(button);
+    Store.reset();
     setState({ config: Valid.validateConfig(DEFAULT_CONFIG).config, locks: [], notices: [] });
   }
   /**
