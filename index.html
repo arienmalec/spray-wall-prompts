@@ -520,10 +520,12 @@ const Gen = (() => {
   }
 
   /**
-   * State shared by the steps of one roll. Only generate creates one.
+   * State shared by the steps of one roll. Only startRoll creates one.
    * @typedef {object} RollContext
    * @property {Config} config
    * @property {Rng} rng
+   * @property {Category[]} cats  the enabled categories, in config order (the order they are filled in)
+   * @property {Object<number, Pick[]>} lockedBy  locked picks by category id, from collectLocked
    * @property {boolean} rareOn   whether rare items are eligible on this roll
    * @property {boolean} combo    whether this roll is still a two-move sequence
    * @property {Set<number>} chosen  item ids picked so far (excludes and affinities look at these)
@@ -539,7 +541,8 @@ const Gen = (() => {
   function collectLocked(cats, locks, prev, chosen) {
     const lockedBy = {};
     for (const l of locks) {
-      const c = cats.find(x => x.id === l.cat); const it = c && c.items.find(x => x.id === l.item);
+      const c = cats.find(x => x.id === l.cat);
+      const it = c && c.items.find(x => x.id === l.item);
       if (!it || !it.enabled) continue;
       const old = prev && (prev.picks[c.id] || []).find(p => p.item === it.id);
       (lockedBy[c.id] = lockedBy[c.id] || []).push(old ? { ...old } : makePick(c, it));
@@ -549,73 +552,149 @@ const Gen = (() => {
   }
 
   /**
-   * How many picks category `c` gets on this roll. A required category takes `min`; an optional one appears
-   * with its optionalCategoryChance (always, if it has a lock). Each further pick happens with
-   * extraPickChance, up to `max`. A combo needs at least 2 moves. The total is capped by maxAttributes,
-   * holding back room for the categories still to come (`later`): each needs its `min` if required, and at
-   * least as many picks as it has locks. Never fewer than this category's own locks.
-   * Draws from rng: the optional chance (unless locked), then one draw per extra-pick attempt.
+   * Steps 1 and 2 of a roll: roll the dice for the whole prompt (may rare items appear? is it a two-move
+   * sequence?), then keep what's locked.
+   * Draws from rng: the rare chance, then the combo chance. Nothing else.
+   * @param {Config} config
+   * @param {{locks?: {cat: number, item: number}[], prev?: Prompt}} opts
+   * @param {Rng} rng
+   * @returns {RollContext}
+   */
+  function startRoll(config, opts, rng) {
+    const cats = config.categories.filter(c => c.enabled);
+    const chosen = new Set();
+    const rareOn = rng() < config.complexity.rareChance;
+    const combo = rng() < config.complexity.comboChance;
+    const lockedBy = collectLocked(cats, opts.locks || [], opts.prev, chosen);
+    return { config, rng, cats, lockedBy, rareOn, combo, chosen, total: 0 };
+  }
+
+  /** Whether category `c` should supply this roll's two-move sequence: a moves category with room for two. */
+  const wantsCombo = (ctx, c) => ctx.combo && c.role === ROLE.moves && c.max >= 2;
+  /** This category's locked picks. */
+  const lockedIn = (ctx, c) => ctx.lockedBy[c.id] || [];
+
+  /**
+   * How many picks category `c` wants, before the budget. A required category takes `min`. An optional one
+   * appears with its optionalCategoryChance, or always if it has a lock. Each further pick happens with
+   * extraPickChance, up to `max`. A combo wants at least 2 moves.
+   * Draws from rng: the optional chance (only for an optional category with no lock), then one draw per
+   * extra-pick attempt.
    * @param {RollContext} ctx
    * @param {Category} c
-   * @param {Pick[]} locked   this category's locked picks
-   * @param {boolean} wantsCombo
-   * @param {Category[]} later  enabled categories after this one
-   * @param {Object<number, Pick[]>} lockedBy  every category's locked picks, from collectLocked
    * @returns {number}
    */
-  function pickCount(ctx, c, locked, wantsCombo, later, lockedBy) {
-    const cx = ctx.config.complexity, rng = ctx.rng;
+  function wantedCount(ctx, c) {
+    const cx = ctx.config.complexity;
+    const rng = ctx.rng;
     let count;
     if (c.min > 0) count = c.min;
-    else count = (locked.length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
+    else count = (lockedIn(ctx, c).length || rng() < (cx.optionalCategoryChance[c.id] ?? DEFAULT_OPTIONAL_CHANCE)) ? 1 : 0;
     if (count > 0) while (count < c.max && rng() < cx.extraPickChance) count++;
-    if (wantsCombo) count = Math.max(count, 2);
-    if (!c.free) {
-      const needs = x => Math.max(isRequired(x) ? x.min : 0, (lockedBy[x.id] || []).length);
-      const reserved = later.filter(x => !x.free).reduce((s, x) => s + needs(x), 0);
-      const room = Math.max(c.min, cx.maxAttributes - ctx.total - reserved);
-      count = Math.min(count, room);
-    }
-    return Math.max(count, locked.length);
+    if (wantsCombo(ctx, c)) count = Math.max(count, 2);
+    return count;
+  }
+
+  /**
+   * How many picks fit for category `c` under maxAttributes, after the picks so far and the room held back
+   * for the categories still to come: each later one needs its `min` if required, and at least as many picks
+   * as it has locks. Never below `c.min` (required picks win over the cap). Free categories have no cap.
+   * No rng draws.
+   * @param {RollContext} ctx
+   * @param {Category} c
+   * @returns {number}
+   */
+  function roomFor(ctx, c) {
+    if (c.free) return Infinity;
+    const later = ctx.cats.slice(ctx.cats.indexOf(c) + 1).filter(x => !x.free);
+    const needs = x => Math.max(isRequired(x) ? x.min : 0, lockedIn(ctx, x).length);
+    const reserved = later.reduce((s, x) => s + needs(x), 0);
+    return Math.max(c.min, ctx.config.complexity.maxAttributes - ctx.total - reserved);
   }
 
   /** Items of `c` that may be picked now: usable, rare only on a rare roll, not chosen, not excluded. */
   function candidates(ctx, c) {
-    return c.items.filter(it => usable(it) && (!it.rare || ctx.rareOn) && !ctx.chosen.has(it.id) && !excluded(ctx.config, it.id, ctx.chosen));
+    const allowed = it => usable(it) && (!it.rare || ctx.rareOn);
+    return c.items.filter(it => allowed(it) && !ctx.chosen.has(it.id) && !excluded(ctx.config, it.id, ctx.chosen));
   }
 
   /**
-   * Category `c`'s picks: its locked picks, then weighted picks up to `count`. A combo category with no locks
-   * may take a curated combo (CURATED_COMBO_CHANCE); otherwise a combo's second move is of a different kind
-   * from the first when one is available. Stops early if nothing else can be picked.
-   * Adds every new id to ctx.chosen.
+   * Maybe take a curated "A, then B" pair for a combo category with no locks: with CURATED_COMBO_CHANCE, a
+   * weighted pick from the curated combos, if it belongs to this category. Adds both ids to ctx.chosen.
+   * Draws from rng: the curated chance, then (if it succeeds) one draw in curatedCombo.
+   * @returns {Pick[] | null} the two picks, or null to pick the moves one by one
+   */
+  function takeCuratedCombo(ctx, c) {
+    if (ctx.rng() >= CURATED_COMBO_CHANCE) return null;
+    const cb = curatedCombo(ctx.config, ctx.chosen, ctx.rng);
+    if (!cb || cb.cat !== c) return null;
+    ctx.chosen.add(cb.a);
+    ctx.chosen.add(cb.b);
+    return [makePick(c, cb.A), makePick(c, cb.B)];
+  }
+
+  /** For a combo's second move: the candidates of a different kind from the first, if there are any. */
+  function contrastingKind(c, first, items) {
+    const kind = c.items.find(x => x.id === first.item)?.kind;
+    const diff = items.filter(x => x.kind !== kind);
+    return diff.length ? diff : items;
+  }
+
+  /**
+   * Which items category `c` gets: its locked picks, then weighted picks up to `count`. A combo category
+   * with no locks may take a curated pair (takeCuratedCombo); otherwise a combo's second move contrasts with
+   * the first (contrastingKind). Stops early if nothing else can be picked. Adds every new id to ctx.chosen.
+   * Draws from rng: takeCuratedCombo's draws when it applies, then one draw per weighted pick.
    * @param {RollContext} ctx
    * @returns {Pick[]}
    */
-  function fillCategory(ctx, c, count, locked, wantsCombo) {
-    const { config, rng, chosen } = ctx;
+  function fillCategory(ctx, c, count) {
+    const combo = wantsCombo(ctx, c);
+    const locked = lockedIn(ctx, c);
     let out = locked.slice();
-    if (wantsCombo && out.length === 0 && count >= 2 && rng() < CURATED_COMBO_CHANCE) {
-      const cb = curatedCombo(config, chosen, rng);
-      if (cb && cb.cat === c) { out = [makePick(c, cb.A), makePick(c, cb.B)]; chosen.add(cb.a); chosen.add(cb.b); }
-    }
+    if (combo && out.length === 0 && count >= 2) out = takeCuratedCombo(ctx, c) || out;
     while (out.length < count) {
-      let p = candidates(ctx, c);
-      if (wantsCombo && out.length === 1) {
-        const k = c.items.find(x => x.id === out[0].item)?.kind;
-        const diff = p.filter(x => x.kind !== k); if (diff.length) p = diff;
-      }
-      const it = weightedItem(config, p, chosen, rng);
+      let items = candidates(ctx, c);
+      if (combo && out.length === 1) items = contrastingKind(c, out[0], items);
+      const it = weightedItem(ctx.config, items, ctx.chosen, ctx.rng);
       if (!it) break;
-      out.push(makePick(c, it)); chosen.add(it.id);
+      out.push(makePick(c, it));
+      ctx.chosen.add(it.id);
     }
     return out;
   }
 
   /**
+   * Step 3 of a roll, for one category: how many picks it wants, how many fit, then which items. Locks always
+   * survive, so the count never drops below them. If this category was to supply the combo and couldn't get
+   * two moves, the roll stops being a combo, so no later category tries. Adds the picks to ctx.total unless
+   * the category is free.
+   * @param {RollContext} ctx
+   * @param {Category} c
+   * @returns {Pick[]}
+   */
+  function rollCategory(ctx, c) {
+    const count = Math.max(Math.min(wantedCount(ctx, c), roomFor(ctx, c)), lockedIn(ctx, c).length);
+    const combo = wantsCombo(ctx, c);
+    const out = fillCategory(ctx, c, count);
+    if (combo && out.length < 2) ctx.combo = false;
+    if (!c.free) ctx.total += out.length;
+    return out;
+  }
+
+  /** Whether some moves category got two moves, which a combo needs. */
+  const hasTwoMoves = (cats, picks) => cats.some(c => c.role === ROLE.moves && (picks[c.id] || []).length >= 2);
+
+  /**
    * Roll one prompt. Pure apart from stamping `at` with Date.now(); every random draw comes from `rng`.
-   * Categories are filled in config order, which matters for the maxAttributes budget. The draw order is part
-   * of the contract: changing it changes every seeded sequence (see "Deterministic tests" in CLAUDE.md).
+   * The steps, as the README describes them:
+   * 1. Roll the dice for the whole prompt: may rare items appear, and is it a two-move sequence?
+   * 2. Keep what's locked.
+   * 3. For each category in config order: how many picks it wants, how many fit, then which items.
+   *    Order matters: earlier categories get first claim on maxAttributes.
+   * 4. Aim each move that needs a hold at one.
+   * The draw order is part of the contract: changing it changes every seeded sequence (see "Deterministic
+   * tests" in CLAUDE.md).
    * @param {Config} config  a validated config
    * @param {{locks?: {cat: number, item: number}[], prev?: Prompt}} [opts]  locks to keep, and the prompt
    *   they come from (whose pick records, targets included, they keep)
@@ -623,23 +702,14 @@ const Gen = (() => {
    * @returns {Prompt}
    */
   function generate(config, opts = {}, rng = Math.random) {
-    const cats = config.categories.filter(c => c.enabled);
-    /** @type {RollContext} */
-    const ctx = { config, rng, rareOn: false, combo: false, chosen: new Set(), total: 0 };
-    ctx.rareOn = rng() < config.complexity.rareChance;
-    ctx.combo = rng() < config.complexity.comboChance;
-    const lockedBy = collectLocked(cats, opts.locks || [], opts.prev, ctx.chosen);
+    const ctx = startRoll(config, opts, rng);   // steps 1 and 2
     const picks = {};
-    cats.forEach((c, ci) => {
-      const locked = lockedBy[c.id] || [];
-      const wantsCombo = ctx.combo && c.role === ROLE.moves && c.max >= 2;
-      const count = pickCount(ctx, c, locked, wantsCombo, cats.slice(ci + 1), lockedBy);
-      const out = fillCategory(ctx, c, count, locked, wantsCombo);
-      if (wantsCombo && out.length < 2) ctx.combo = false;
-      if (out.length) { picks[c.id] = out; if (!c.free) ctx.total += out.length; }
-    });
-    if (!cats.some(c => c.role === ROLE.moves && (picks[c.id] || []).length >= 2)) ctx.combo = false;
-    resolveTargets(config, picks, rng);
+    for (const c of ctx.cats) {
+      const out = rollCategory(ctx, c);         // step 3
+      if (out.length) picks[c.id] = out;
+    }
+    if (!hasTwoMoves(ctx.cats, picks)) ctx.combo = false;
+    resolveTargets(config, picks, rng);         // step 4
     return { picks, combo: ctx.combo, at: Date.now() };
   }
 
