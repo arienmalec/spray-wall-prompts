@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A single-page app that rolls random set prompts for a spray wall or training board, for example "Set a climb on pinches that tests compression, with a big vertical deadpoint to a pinch." The whole app is `index.html`: inline CSS and one inline `<script>`. Its self-tests are in `tests.js`, which the page loads only for `#selftest`, so people using the app never download them. `uitest.js` tests the UI under node. There is no build step, no dependencies and no package manager. The only external resource is Google Fonts.
+A single-page app that rolls random set prompts for a spray wall or training board, for example "Set a climb on pinches that tests compression, with a big vertical deadpoint to a pinch." The whole app is `index.html`: inline CSS and one inline `<script>`. Its self-tests are in `tests.js`, which the page loads only for `#selftest`, so people using the app never download them. `uitest.js` tests the UI under node. `README.md` has a plain-language walkthrough of how a roll works; keep it in step when the flow or a key function changes. There is no build step, no dependencies and no package manager. The only external resource is Google Fonts.
 
 ## Commands
 
